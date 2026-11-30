@@ -1,7 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { PDFDocument } from 'pdf-lib';
-import { buildPrintPdf, cleanFilename, sanitizeWinAnsi, stampDetailLine, wrapStampText, type PlanoOtStamp } from './planoOt';
+import {
+  buildPrintPdf,
+  cleanFilename,
+  isValidPlanoOtMask,
+  sanitizeWinAnsi,
+  stampDetailLine,
+  stampPlanoOt,
+  wrapStampText,
+  type PlanoOtStamp,
+} from './planoOt';
 
 async function blankPdf(pages = 1): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
@@ -66,4 +75,34 @@ test('buildPrintPdf con ficha no falla si la descripción trae saltos de línea'
   const pdfBytes = await blankPdf();
   const bytes = await buildPrintPdf([{ pdfBytes, stamp: { ...stamp, mode: 'both', piezaDescripcion: '[ABC-123] BUJE\nACERO 4140\tX', partNumber: 'A\nB', customer: 'SUP\nRAJIT' }, copies: 1 }]);
   assert.equal((await PDFDocument.load(bytes)).getPageCount(), 2);
+});
+
+test('isValidPlanoOtMask valida coordenadas normalizadas y rechaza fuera de rango', () => {
+  assert.equal(isValidPlanoOtMask({ x: 0.1, y: 0.2, width: 0.3, height: 0.2 }), true);
+  assert.equal(isValidPlanoOtMask({ x: -0.1, y: 0.2, width: 0.3, height: 0.2 }), false);
+  assert.equal(isValidPlanoOtMask({ x: 0.8, y: 0.2, width: 0.3, height: 0.2 }), false);
+  assert.equal(isValidPlanoOtMask({ x: 0.1, y: 0.2, width: 0, height: 0.2 }), false);
+});
+
+test('stampPlanoOt soporta quantityMask y notas, y rechaza máscara inválida', async () => {
+  const pdfBytes = await blankPdf();
+  const ok = await stampPlanoOt(pdfBytes, {
+    ...stamp,
+    notas: 'Cuidado con acabado',
+    quantityMask: { x: 0.4, y: 0.8, width: 0.1, height: 0.05 },
+  });
+  assert.equal((await PDFDocument.load(ok)).getPageCount(), 1);
+  await assert.rejects(
+    () => stampPlanoOt(pdfBytes, { ...stamp, quantityMask: { x: 0.9, y: 0.9, width: 0.3, height: 0.2 } }),
+    /Recuadro de cantidad inválido/,
+  );
+});
+
+test('buildPrintPdf con par de planos (ficha + 2 copias de cada plano = 5 páginas)', async () => {
+  const pdfBytes = await blankPdf();
+  const bytes = await buildPrintPdf([
+    { pdfBytes, stamp: { ...stamp, mode: 'both' }, copies: 2 },
+    { pdfBytes, stamp: { ...stamp, mode: 'blueprint' }, copies: 2 },
+  ]);
+  assert.equal((await PDFDocument.load(bytes)).getPageCount(), 5);
 });

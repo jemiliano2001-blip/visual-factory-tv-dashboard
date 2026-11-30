@@ -97,3 +97,49 @@ test('un plano de otro cliente no se liga aunque el número de parte coincida', 
   const r = resolveLineDrawing(lineOf('[ABC-123] Buje'), [view('ABC-123', { customer: 'KOHLER' })], []);
   assert.equal(r.kind, 'none');
 });
+
+test('dos mitades de un mismo par resuelven a match con companions en vez de ambiguo', () => {
+  const lib = [view('90-1012-05-GRANDE'), view('90-1012-05-CHICO')];
+  const r = resolveLineDrawing(lineOf('[90-1012-05] Hex Swage Block'), lib, []);
+  assert.equal(r.kind, 'match');
+  if (r.kind === 'match') {
+    assert.equal(r.view.partNumber, '90-1012-05-CHICO');
+    assert.equal(r.companions.length, 1);
+    assert.equal(r.companions[0].view.partNumber, '90-1012-05-GRANDE');
+  }
+});
+
+test('un par definido solo en toolcribSets resuelve a match con su compañero', () => {
+  const lib = [view('PIEZA-X-100'), view('PIEZA-Y-200')];
+  const sets = [{
+    id: 's1',
+    nombre: 'Par XY',
+    tipo: 'par' as const,
+    miembros: [
+      { partNumber: 'PIEZA-X-100', rol: 'Primera', orden: 1, cantidadPorJuego: 1 },
+      { partNumber: 'PIEZA-Y-200', rol: 'Segunda', orden: 2, cantidadPorJuego: 2 },
+    ],
+  }];
+  const r = resolveLineDrawing(lineOf('[PIEZA-X-100] Juego XY'), lib, [], sets);
+  assert.equal(r.kind, 'match');
+  if (r.kind === 'match') {
+    assert.equal(r.companions.length, 1);
+    assert.equal(r.companions[0].view.partNumber, 'PIEZA-Y-200');
+    assert.equal(r.companions[0].cantidadPorJuego, 2);
+  }
+});
+
+test('alias también incluye sus planos compañeros', () => {
+  const alias: PartAlias = { id: 'a1', pattern: 'SWAGE', partNumber: '90-1012-05-CHICO', drawingId: 'd-chico' };
+  const lib = [
+    view('90-1012-05-CHICO', { drawingId: 'd-chico' }),
+    view('90-1012-05-GRANDE', { drawingId: 'd-grande' }),
+  ];
+  const r = resolveLineDrawing(lineOf('SWAGE'), lib, [alias]);
+  assert.equal(r.kind, 'match');
+  if (r.kind === 'match') {
+    assert.equal(r.via, 'alias');
+    assert.equal(r.companions.length, 1);
+    assert.equal(r.companions[0].view.partNumber, '90-1012-05-GRANDE');
+  }
+});

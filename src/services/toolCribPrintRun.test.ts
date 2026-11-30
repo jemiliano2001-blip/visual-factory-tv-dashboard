@@ -3,7 +3,15 @@ import test from 'node:test';
 import type { OdooSaleOrder } from './odoo';
 import { collectToolCribLines } from './toolCrib';
 import type { DrawingView } from './toolCribMatching';
-import { runPrint, validatePrintInput, type PrintDeps, type PrintJob } from './toolCribPrintRun';
+import {
+  buildSeparatePairJobs,
+  buildUnifiedPairItems,
+  runPrint,
+  validatePrintInput,
+  type PairPrintPiece,
+  type PrintDeps,
+  type PrintJob,
+} from './toolCribPrintRun';
 
 test('validatePrintInput acepta enteros válidos', () => {
   assert.deepEqual(validatePrintInput({ cantidad: '5', copies: 2 }), { ok: true, cantidad: 5 });
@@ -75,4 +83,55 @@ test('runPrint: si falla el registro, el PDF ya se abrió y el error nombra la S
       err.cause === rootCause,
   );
   assert.deepEqual(calls, ['fetch', 'build', 'open']);
+});
+
+test('buildUnifiedPairItems y buildSeparatePairJobs calculan cantidades y máscaras por pieza', () => {
+  const view2: DrawingView = {
+    partId: 'p2', partNumber: 'AB-100-GRANDE', customer: 'SUPRAJIT', description: 'Mitad grande',
+    drawingId: 'd2', revision: 'A', sourcePath: '', pdfUrl: 'https://x/b.pdf',
+  };
+  const pieces: PairPrintPiece[] = [
+    { view, line, cantidadPorJuego: 1 },
+    { view: view2, line, companionLabel: 'Mitad Grande', cantidadPorJuego: 2 },
+  ];
+  const mask1 = { x: 0.1, y: 0.1, width: 0.1, height: 0.05 };
+  const baseStamp = { soNumber: order.name, cantidad: '3', fecha: '21/11/2026', mode: 'both' as const };
+
+  const unified = buildUnifiedPairItems(pieces, baseStamp, 3, { d1: mask1 });
+  assert.equal(unified.length, 2);
+  assert.equal(unified[0].stamp.mode, 'both');
+  assert.equal(unified[0].stamp.cantidad, '3');
+  assert.deepEqual(unified[0].stamp.quantityMask, mask1);
+  assert.equal(unified[1].stamp.mode, 'blueprint');
+  assert.equal(unified[1].stamp.cantidad, '6');
+  assert.equal(unified[1].stamp.quantityMask, null);
+
+  const separate = buildSeparatePairJobs(pieces, baseStamp, 3, { d1: mask1 });
+  assert.equal(separate.length, 2);
+  assert.equal(separate[0].item.stamp.mode, 'both');
+  assert.equal(separate[1].item.stamp.mode, 'both');
+  assert.equal(separate[1].item.stamp.cantidad, '6');
+});
+
+test('runPrint con 2 piezas en par registra un log por cada partId', async () => {
+  const view2: DrawingView = {
+    partId: 'p2', partNumber: 'AB-100-GRANDE', customer: 'SUPRAJIT', description: '',
+    drawingId: 'd2', revision: 'A', sourcePath: '', pdfUrl: 'https://x/b.pdf',
+  };
+  const { d, calls } = deps();
+  await runPrint(d, {
+    copies: 2,
+    items: [
+      { view, line, stamp: { soNumber: order.name, cantidad: '3', fecha: '21/11/2026' } },
+      { view: view2, line, stamp: { soNumber: order.name, cantidad: '6', fecha: '21/11/2026' } },
+    ],
+  });
+  assert.deepEqual(calls, [
+    'fetch',
+    'fetch',
+    'build',
+    'open',
+    'log:2026/S01992:2:p1',
+    'log:2026/S01992:2:p2',
+  ]);
 });

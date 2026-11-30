@@ -2,6 +2,7 @@ node_modules/
 build/
 dist/
 dev-dist/
+public/pdfjs-wasm/
 coverage/
 .playwright-mcp/
 .DS_Store

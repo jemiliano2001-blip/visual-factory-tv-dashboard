@@ -10,12 +10,33 @@ import type { PDFDocument, PDFFont, PDFPage, rgb as RgbFn } from 'pdf-lib';
 
 export type PlanoOtPrintMode = 'blueprint' | 'board_ticket' | 'both';
 
+/** Fracciones de la primera página visible, con origen arriba-izquierda. */
+export interface PlanoOtMask {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export function isValidPlanoOtMask(mask: PlanoOtMask): boolean {
+  return !!mask
+    && [mask.x, mask.y, mask.width, mask.height].every(Number.isFinite)
+    && mask.x >= 0
+    && mask.y >= 0
+    && mask.width > 0
+    && mask.height > 0
+    && mask.x + mask.width <= 1.000001
+    && mask.y + mask.height <= 1.000001;
+}
+
 export interface PlanoOtStamp {
   soNumber: string;
   cantidad: string;
   fecha: string;
   /** PO del cliente; se omite del sello si viene vacía. */
   poNumber?: string;
+  notas?: string;
+  quantityMask?: PlanoOtMask | null;
   partNumber?: string;
   customer?: string;
   piezaDescripcion?: string;
@@ -114,7 +135,7 @@ function addFichaPage(pdfDoc: PDFDocument, stamp: PlanoOtStamp, w: number, h: nu
     page.drawText('PIEZA', { x: x + 8, y: infoY + infoH - 11, size: 7, font: bold, color: black });
     page.drawText(oneLine(stamp.partNumber || stamp.soNumber) || '-', { x: x + 40, y: infoY + infoH - 12, size: 10, font: bold, color: black });
     page.drawText(`CLIENTE: ${oneLine(stamp.customer) || 'SUPRAJIT'}`, { x: x + 8, y: infoY + infoH - 24, size: 7, font: regular, color: black });
-    const detail = oneLine(stamp.piezaDescripcion);
+    const detail = oneLine(stamp.piezaDescripcion || stamp.notas);
     const row = detail ? (wrapStampText(detail, t => regular.widthOfTextAtSize(t, 7), cw - 20)[0] ?? '') : '';
     if (row) page.drawText(row, { x: x + 8, y: infoY + 6, size: 7, font: regular, color: black });
 
@@ -140,6 +161,10 @@ function addFichaPage(pdfDoc: PDFDocument, stamp: PlanoOtStamp, w: number, h: nu
 
 /** Devuelve los bytes del plano con la franja de OT (y la ficha si el modo la pide). */
 export async function stampPlanoOt(pdfBytes: Uint8Array, stamp: PlanoOtStamp): Promise<Uint8Array> {
+  if (stamp.quantityMask && !isValidPlanoOtMask(stamp.quantityMask)) {
+    throw new Error('Recuadro de cantidad inválido.');
+  }
+
   const { PDFDocument, StandardFonts, rgb, degrees } = await import('pdf-lib');
   const source = await PDFDocument.load(pdfBytes);
   if (source.getPageCount() === 0) throw new Error('El PDF no tiene páginas.');
@@ -170,13 +195,28 @@ export async function stampPlanoOt(pdfBytes: Uint8Array, stamp: PlanoOtStamp): P
   const padding = Math.max(4, Math.min(7, width * 0.008));
   const usableWidth = width - (margin + padding) * 2;
   const largeSize = Math.max(10.5, Math.min(14, width * 0.018));
+  const detailSize = Math.max(8, Math.min(10.5, width * 0.013));
 
   const primary = `SO: ${oneLine(stamp.soNumber) || '-'}     CANT: ${oneLine(stamp.cantidad) || '-'}     ${stampDetailLine(stamp)}`;
-  const rows = wrapStampText(primary, t => bold.widthOfTextAtSize(t, largeSize), usableWidth);
+  const rows: { text: string; size: number }[] = wrapStampText(
+    primary,
+    t => bold.widthOfTextAtSize(t, largeSize),
+    usableWidth,
+  ).map(text => ({ text, size: largeSize }));
 
-  const boxH = padding * 2 + rows.length * largeSize * 1.25;
+  const notasText = oneLine(stamp.notas);
+  if (notasText) {
+    rows.push(
+      ...wrapStampText(`NOTAS: ${notasText}`, t => bold.widthOfTextAtSize(t, detailSize), usableWidth)
+        .map(text => ({ text, size: detailSize })),
+    );
+  }
+
+  const boxH = padding * 2 + rows.reduce((sum, row) => sum + row.size * 1.25, 0);
   const scale = (height - (boxH + margin * 2)) / height;
-  if (scale < 0.85) throw new Error('El encabezado no cabe sin reducir demasiado el plano.');
+  if (scale < 0.85 || notasText.length > 300) {
+    throw new Error('Las notas son muy largas para caber sin reducir demasiado el plano.');
+  }
 
   const availableHeight = height * scale;
   const xOffset = (width - width * scale) / 2;
@@ -190,15 +230,25 @@ export async function stampPlanoOt(pdfBytes: Uint8Array, stamp: PlanoOtStamp): P
       rotate: degrees(-rotation),
     });
   }
+  const mask = stamp.quantityMask;
+  if (mask) {
+    page.drawRectangle({
+      x: xOffset + mask.x * width * scale,
+      y: (1 - mask.y - mask.height) * height * scale,
+      width: mask.width * width * scale,
+      height: mask.height * height * scale,
+      color: rgb(1, 1, 1),
+    });
+  }
   page.drawRectangle({
     x: margin, y: availableHeight + margin, width: width - margin * 2, height: boxH,
     color: rgb(1, 1, 1), borderColor: rgb(0, 0, 0), borderWidth: 1.5,
   });
   let y = height - margin - padding;
-  for (const text of rows) {
-    y -= largeSize;
-    page.drawText(text, { x: margin + padding, y, size: largeSize, font: bold, color: rgb(0, 0, 0) });
-    y -= largeSize * 0.25;
+  for (const row of rows) {
+    y -= row.size;
+    page.drawText(row.text, { x: margin + padding, y, size: row.size, font: bold, color: rgb(0, 0, 0) });
+    y -= row.size * 0.25;
   }
 
   // Las páginas restantes del plano se conservan.

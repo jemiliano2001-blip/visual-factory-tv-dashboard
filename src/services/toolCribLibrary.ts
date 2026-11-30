@@ -9,6 +9,7 @@ import {
 import { auth, db } from '../firebase';
 import { normalizeAliasKey, type DrawingView, type PartAlias } from './toolCribMatching';
 import type { PrintLog } from './toolCribPrintIndex';
+import { normalizeSet, type ToolCribSet } from './toolCribSets';
 import { TOOL_CRIB_CUSTOMERS } from './toolCrib';
 
 export { buildPrintedIndex, printedKey, type PrintLog } from './toolCribPrintIndex';
@@ -17,7 +18,9 @@ const PARTS = 'toolcribParts';
 const DRAWINGS = 'toolcribDrawings';
 const LOGS = 'toolcribPrintLogs';
 const ALIASES = 'partAliases';
+const SETS = 'toolcribSets';
 const LIMIT = 2000;
+const SETS_LIMIT = 500;
 const IN_BATCH = 30;
 const PRINT_ORIGIN = 'toolcrib-v1-ui';
 
@@ -71,6 +74,17 @@ export async function loadAliases(): Promise<PartAlias[]> {
     }
   });
   return out;
+}
+
+/** Juegos y pares guardados en `toolcribSets` (solo lectura). */
+export async function loadSets(): Promise<ToolCribSet[]> {
+  const snap = await getDocs(query(collection(db, SETS), limit(SETS_LIMIT)));
+  const sets: ToolCribSet[] = [];
+  snap.forEach(d => {
+    const set = normalizeSet({ ...(d.data() as Record<string, unknown>), id: d.id });
+    if (set) sets.push(set);
+  });
+  return sets;
 }
 
 /** Guarda "esta partida usa este plano". Los campos son exactamente los que exige la regla de Vision. */

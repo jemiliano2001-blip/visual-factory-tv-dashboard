@@ -5,7 +5,7 @@
 import type React from 'react';
 import { useMemo, useState } from 'react';
 import { format } from 'date-fns';
-import { Printer, Wrench } from 'lucide-react';
+import { Files, Printer, Wrench } from 'lucide-react';
 import type { InvoiceRequest } from '../../../shared/invoiceRequests';
 import { OdooSaleOrder, getOrderStatus, parseOdooDate } from '../../services/odoo';
 import { collectToolCribLines, type ToolCribLine, type ToolCribLineStatus } from '../../services/toolCrib';
@@ -18,6 +18,8 @@ import { OrderPoEngineer } from './OrdersTable';
 import { useMobile } from '../../hooks/useMobile';
 import { useToolCribLibrary } from '../../hooks/useToolCribLibrary';
 import { resolveLineDrawing, type DrawingResolution } from '../../services/toolCribMatching';
+import { formatCompanionsSummary } from '../../services/toolCribCompanions';
+import type { CompanionInfo } from '../../services/toolCribSets';
 import { formatPrintedLabel, printStateForLine, type PrintState } from '../../services/toolCribPrint';
 import { auth } from '../../firebase';
 import { Button } from '../ui/button';
@@ -56,23 +58,30 @@ export default function ToolCribTab({
   const lib = useToolCribLibrary(orderRefs);
   const [action, setAction] = useState<{ kind: 'print' | 'pick'; key: string } | null>(null);
 
-  // Hasta que cargan la biblioteca y los alias no se resuelve nada: la celda dice "—".
+  // Hasta que cargan la biblioteca, alias y juegos no se resuelve nada: la celda dice "—".
   const resolved = useMemo(() => {
-    if (!lib.library || !lib.aliases || !lib.printedReady) return null;
+    if (!lib.library || !lib.aliases || !lib.setsReady || !lib.printedReady) return null;
     return lines.map(l => {
-      const resolution = resolveLineDrawing(l, lib.library ?? [], lib.aliases ?? []);
+      const resolution = resolveLineDrawing(l, lib.library ?? [], lib.aliases ?? [], lib.sets);
       return { resolution, state: printStateForLine(resolution, lib.printed, l.order.name) };
     });
-  }, [lines, lib.library, lib.aliases, lib.printed, lib.printedReady]);
+  }, [lines, lib.library, lib.aliases, lib.sets, lib.setsReady, lib.printed, lib.printedReady]);
 
-  const cell: PrintCellFn = (_l, i) => (
-    <PrintCell
-      state={resolved?.[i]?.state ?? null}
-      error={lib.error?.message ?? null}
-      onPrint={() => setAction({ kind: 'print', key: actionKey(lines[i]) })}
-      onPick={() => setAction({ kind: 'pick', key: actionKey(lines[i]) })}
-    />
-  );
+  const cell: PrintCellFn = (_l, i) => {
+    const res = resolved?.[i];
+    const companions = res?.resolution.kind === 'match' ? res.resolution.companions : undefined;
+    const partNumber = res?.resolution.kind === 'match' ? res.resolution.view.partNumber : undefined;
+    return (
+      <PrintCell
+        state={res?.state ?? null}
+        companions={companions}
+        partNumber={partNumber}
+        error={lib.error?.message ?? null}
+        onPrint={() => setAction({ kind: 'print', key: actionKey(lines[i]) })}
+        onPick={() => setAction({ kind: 'pick', key: actionKey(lines[i]) })}
+      />
+    );
+  };
   // El diálogo se ata a la partida (no a su posición): si la lista cambia o la partida sale, se cierra.
   const activeIndex = action ? lines.findIndex(l => actionKey(l) === action.key) : -1;
   const active = resolved && activeIndex >= 0 ? { line: lines[activeIndex], ...resolved[activeIndex] } : null;
@@ -107,6 +116,8 @@ export default function ToolCribTab({
         <ToolCribPrintDialog
           line={active.line}
           view={active.resolution.view}
+          companions={active.resolution.companions}
+          sets={lib.sets}
           state={active.state}
           open
           onClose={() => setAction(null)}
@@ -141,7 +152,21 @@ const lineKey = (l: ToolCribLine, i: number) => `${l.order.id}-${l.line.id ?? l.
 type PrintCellFn = (l: ToolCribLine, i: number) => React.ReactNode;
 
 /** Estado de impresión de la partida y su acción: imprimir, reimprimir o elegir plano. */
-function PrintCell({ state, error, onPrint, onPick }: { state: PrintState | null; error: string | null; onPrint: () => void; onPick: () => void }) {
+function PrintCell({
+  state,
+  companions,
+  partNumber,
+  error,
+  onPrint,
+  onPick,
+}: {
+  state: PrintState | null;
+  companions?: readonly CompanionInfo[];
+  partNumber?: string;
+  error: string | null;
+  onPrint: () => void;
+  onPick: () => void;
+}) {
   if (error && !state) return <span className="text-xs text-destructive" title={error}>Sin conexión a planos</span>;
   if (!state) return <span className="text-muted-foreground">—</span>;
   if (state.kind === 'none' || state.kind === 'ambiguous') {
@@ -153,8 +178,18 @@ function PrintCell({ state, error, onPrint, onPick }: { state: PrintState | null
     );
   }
   if (state.kind === 'no-pdf') return <span className="text-xs text-destructive">Plano sin PDF</span>;
+  const isPair = companions && companions.length === 1 && companions[0].type === 'pair';
   return (
     <div className="flex flex-col items-start gap-1">
+      {companions && companions.length > 0 && (
+        <span
+          className="inline-flex items-center gap-1 rounded-md border border-primary/30 bg-primary/10 px-1.5 py-0.5 text-xs font-medium text-primary"
+          title={partNumber ? formatCompanionsSummary(partNumber, companions) : undefined}
+        >
+          <Files className="size-3" />
+          {isPair ? 'Par · 2 planos' : `Juego · ${companions.length + 1} planos`}
+        </span>
+      )}
       {state.kind === 'printed' && (
         <span className="text-xs text-foreground">{formatPrintedLabel(state, auth.currentUser?.uid ?? null)}</span>
       )}

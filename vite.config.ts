@@ -1,9 +1,26 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, statSync } from 'fs';
 import path from 'path';
 import {defineConfig, loadEnv, type Plugin} from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 import { nodePolyfills } from 'vite-plugin-node-polyfills';
+
+// pdf.js v5 necesita los WASM de JBig2/OpenJPEG/QCMS en una URL fija sin hash
+// (`wasmUrl`). Copiarlos a `public/pdfjs-wasm/` asegura que Vite los sirva en dev y dist.
+function syncPdfjsWasm(): void {
+  const srcDir = path.resolve(__dirname, 'node_modules/pdfjs-dist/wasm');
+  if (!existsSync(srcDir)) return;
+  const destDir = path.resolve(__dirname, 'public/pdfjs-wasm');
+  if (!existsSync(destDir)) mkdirSync(destDir, { recursive: true });
+  for (const entry of readdirSync(srcDir)) {
+    const srcPath = path.join(srcDir, entry);
+    if (!statSync(srcPath).isFile()) continue;
+    copyFileSync(srcPath, path.join(destDir, entry));
+  }
+}
+
+syncPdfjsWasm();
 
 /**
  * Serves /.well-known/appspecific/com.chrome.devtools.json on the Vite dev
@@ -54,6 +71,9 @@ export default defineConfig(({mode}) => {
             '**/satCatalogData-*.js',
             '**/vendor-recharts-*.js',
             '**/vendor-table-*.js',
+            '**/vendor-pdfjs-*.js',
+            '**/vendor-pdf-lib-*.js',
+            '**/pdfjs-wasm/**',
           ],
           runtimeCaching: [
             {
@@ -97,6 +117,8 @@ export default defineConfig(({mode}) => {
               if (id.includes('@base-ui')) return 'vendor-base-ui';
               if (id.includes('clsx') || id.includes('tailwind-merge') || id.includes('class-variance-authority')) return 'vendor-utils';
               if (id.includes('recharts') || id.includes('victory-vendor') || id.includes('d3-')) return 'vendor-recharts';
+              if (id.includes('pdfjs-dist')) return 'vendor-pdfjs';
+              if (id.includes('pdf-lib')) return 'vendor-pdf-lib';
             }
           },
         },

@@ -8,7 +8,7 @@ const view = (over: Partial<DrawingView> = {}): DrawingView => ({
   partId: 'p1', partNumber: 'AB-100', customer: 'SUPRAJIT', description: '', drawingId: 'd1',
   revision: 'A', sourcePath: '', pdfUrl: 'https://x/y.pdf', ...over,
 });
-const match = (v: DrawingView): DrawingResolution => ({ kind: 'match', view: v, via: 'exact', score: 95 });
+const match = (v: DrawingView): DrawingResolution => ({ kind: 'match', view: v, via: 'exact', score: 95, companions: [] });
 const log = { id: 'l', drawingId: 'd1', partId: 'p1', copies: 2, orderRef: '2026/S01992', printedByUid: 'u1', printedAtUTC: '2026-11-20T12:00:00.000Z' };
 
 test('DEFAULT_COPIES es 2', () => assert.equal(DEFAULT_COPIES, 2));

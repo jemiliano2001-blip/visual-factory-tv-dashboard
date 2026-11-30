@@ -5,6 +5,8 @@
  * partida queda "ambigua" en vez de tomar la primera en silencio.
  */
 import { toolCribCustomerKey, type ToolCribLine } from './toolCrib';
+import { findCompanionDrawings, getMemberOrder } from './toolCribCompanions';
+import { canonicalPartNumber, type CompanionInfo, type ToolCribSet } from './toolCribSets';
 
 export const MIN_BLUEPRINT_MATCH_SCORE = 80;
 
@@ -27,7 +29,7 @@ export interface PartAlias {
 }
 
 export type DrawingResolution =
-  | { kind: 'match'; view: DrawingView; via: 'alias' | 'exact' | 'fuzzy'; score: number }
+  | { kind: 'match'; view: DrawingView; via: 'alias' | 'exact' | 'fuzzy'; score: number; companions: CompanionInfo[] }
   | { kind: 'ambiguous'; candidates: DrawingView[] }
   | { kind: 'none' };
 
@@ -134,7 +136,7 @@ function scoreMatch(order: Signals, candidate: Signals): number {
   return 0;
 }
 
-function isIso(view: DrawingView): boolean {
+export function isIsoDrawingView(view: DrawingView): boolean {
   return view.partNumber.toLowerCase().includes('.iso') || view.sourcePath.toLowerCase().includes('.iso');
 }
 
@@ -152,6 +154,7 @@ export function resolveLineDrawing(
   line: ToolCribLine,
   library: readonly DrawingView[],
   aliases: readonly PartAlias[],
+  sets: readonly ToolCribSet[] = [],
 ): DrawingResolution {
   // Solo planos del mismo cliente: el mismo número de parte puede existir en dos clientes.
   const customer = toolCribCustomerKey(line.order.partner_name);
@@ -160,7 +163,9 @@ export function resolveLineDrawing(
   const keys = [line.partNumber ?? '', line.line.name].map(normalizeAliasKey).filter(Boolean);
   const alias = aliases.find(a => keys.includes(normalizeAliasKey(a.pattern)));
   const aliased = alias && views.find(v => v.drawingId === alias.drawingId);
-  if (aliased) return { kind: 'match', view: aliased, via: 'alias', score: 100 };
+  if (aliased) {
+    return { kind: 'match', view: aliased, via: 'alias', score: 100, companions: findCompanionDrawings(aliased, views, sets) };
+  }
   // Alias a un plano inactivo o borrado = "sin plano" (spec); no se vuelve al ligado automático.
   if (alias) return { kind: 'none' };
 
@@ -171,12 +176,30 @@ export function resolveLineDrawing(
   if (scored.length === 0) return { kind: 'none' };
 
   // ISO primero, como en Vision: si algún ISO pasa el umbral, compite solo entre ISO.
-  const iso = scored.filter(s => isIso(s.view));
+  const iso = scored.filter(s => isIsoDrawingView(s.view));
   const pool = iso.length > 0 ? iso : scored;
   const best = Math.max(...pool.map(s => s.score));
   const top = pool.filter(s => s.score === best);
+  const via: 'exact' | 'fuzzy' = best >= 95 ? 'exact' : 'fuzzy';
   if (top.length > 1) {
+    const ordered = [...top].sort((a, b) =>
+      getMemberOrder(a.view.partNumber, sets) - getMemberOrder(b.view.partNumber, sets)
+      || a.view.partNumber.localeCompare(b.view.partNumber),
+    );
+    const primary = ordered[0].view;
+    const companions = findCompanionDrawings(primary, views, sets);
+    const companionDrawingIds = new Set(companions.map(c => c.view.drawingId));
+    const companionPartIds = new Set(companions.map(c => c.view.partId));
+    const companionCanonicals = new Set(companions.map(c => canonicalPartNumber(c.view.partNumber)));
+    const allMembersOfSameSet = ordered.slice(1).every(s =>
+      companionDrawingIds.has(s.view.drawingId)
+      || companionPartIds.has(s.view.partId)
+      || companionCanonicals.has(canonicalPartNumber(s.view.partNumber)),
+    );
+    if (allMembersOfSameSet) {
+      return { kind: 'match', view: primary, via, score: best, companions };
+    }
     return { kind: 'ambiguous', candidates: top.map(s => s.view).sort((a, b) => a.partNumber.localeCompare(b.partNumber)) };
   }
-  return { kind: 'match', view: top[0].view, via: best >= 95 ? 'exact' : 'fuzzy', score: best };
+  return { kind: 'match', view: top[0].view, via, score: best, companions: findCompanionDrawings(top[0].view, views, sets) };
 }
