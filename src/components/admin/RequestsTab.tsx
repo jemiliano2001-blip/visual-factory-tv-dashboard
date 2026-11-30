@@ -2,44 +2,42 @@
  * Pestaña "Solicitudes": lo que los ingenieros pidieron a facturación.
  * Se marcan "Hecha" solas cuando Odoo ya las cumplió (el servidor lo revisa al leer); mientras,
  * cada partida muestra su avance en Odoo. Quien factura también puede marcarla a mano.
+ * Pendientes por cliente; hechas por mes, con todo el historial (búsqueda en el servidor).
  */
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { format } from 'date-fns';
-import { Search, X } from 'lucide-react';
-import { useInvoiceRequests, useMarkInvoiceRequestDone } from '../../hooks/useInvoiceRequests';
+import { ChevronRight, Search, X } from 'lucide-react';
+import { useDoneHistory, useInvoiceRequests, useMarkInvoiceRequestDone } from '../../hooks/useInvoiceRequests';
 import { useOdooOrders } from '../../hooks/useOdooOrders';
 import { extractOrderNoteMeta, type OrderNoteMeta } from '../../services/orderNoteParser';
+import {
+  OLD_REQUEST_DAYS, ageLabel, businessDaysSince, groupDoneByMonth, groupPendingByClient,
+  progressPercent, type RequestGroup,
+} from '../../services/requestsView';
 import { CopyButton } from '../CopyButton';
-import { actorLabel, type InvoiceRequest, type LineProgress } from '../../../shared/invoiceRequests';
+import CompanyBadge from '../CompanyBadge';
+import { actorLabel, matchesRequestSearch, type InvoiceRequest, type LineProgress } from '../../../shared/invoiceRequests';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { SegmentedControl } from '../ui/segmented-control';
 import { EmptyState } from '../ui/empty-state';
 
-const MAX_DONE_SHOWN = 30;
+type TypeFilter = 'all' | 'factura' | 'remision';
+const VISIBLE_LINES = 3;
 const fmt = (iso: string | undefined) => {
   const d = iso ? new Date(iso) : null;
   return d && !Number.isNaN(d.getTime()) ? format(d, 'dd/MM/yyyy HH:mm') : '—';
 };
 const qty = (n: number) => String(Math.round(n * 100) / 100);
 
-function matchesRequestSearch(request: InvoiceRequest, q: string, meta?: OrderNoteMeta): boolean {
-  if (!q) return true;
-  const fields = [
-    request.orderName,
-    meta?.poNumber ?? '',
-    meta?.clientContact ?? '',
-    request.partnerName,
-    request.customerReference ?? '',
-    request.requester ?? '',
-    actorLabel(request.requestedBy),
-    request.requestedBy.email ?? '',
-    request.note ?? '',
-    ...(request.lines?.map(l => l.name) ?? []),
-    ...(request.satKeys?.map(k => `${k.name} ${k.code ?? ''}`) ?? []),
-  ];
-  return fields.some(f => f.toLowerCase().includes(q));
+function useDebounced(value: string, ms = 350): string {
+  const [debounced, setDebounced] = useState(value);
+  useEffect(() => {
+    const id = window.setTimeout(() => setDebounced(value), ms);
+    return () => window.clearTimeout(id);
+  }, [value, ms]);
+  return debounced;
 }
 
 function RequestsSkeleton() {
@@ -63,17 +61,82 @@ function RequestsSkeleton() {
   );
 }
 
-function RequestCard({ request, meta, action, progress }: { request: InvoiceRequest; meta?: OrderNoteMeta; action?: React.ReactNode; progress?: LineProgress[] }) {
+function Bar({ percent, label }: { percent: number; label: string }) {
+  return (
+    <div role="progressbar" aria-label={label} aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100} className="h-1.5 overflow-hidden rounded-full bg-muted">
+      <div className="h-full rounded-full bg-success" style={{ width: `${percent}%` }} />
+    </div>
+  );
+}
+
+/** Partidas pedidas; en factura completa de OHD no hay partidas y se listan las de las claves SAT. */
+function RequestLines({ request, progress }: { request: InvoiceRequest; progress?: LineProgress[] }) {
+  const items = request.lines?.length
+    ? request.lines.map(l => ({ lineId: l.lineId, name: l.name, amount: `${qty(l.qty)}${l.unit ? ` ${l.unit}` : ''}` }))
+    : (request.satKeys ?? []).map(k => ({ lineId: k.lineId, name: k.name, amount: null }));
+  if (items.length === 0) return null;
+  const missingSat = request.satKeys?.filter(k => !k.code).length ?? 0;
+  const list = (
+    <ul className="divide-y divide-border">
+      {items.map(item => {
+        const p = progress?.find(x => x.lineId === item.lineId);
+        const sat = request.satKeys?.find(k => k.lineId === item.lineId);
+        return (
+          <li key={item.lineId} className="space-y-1 py-2 text-sm">
+            <div className="flex flex-wrap items-baseline justify-between gap-x-4">
+              <span className="min-w-0 text-foreground">
+                {item.amount && <><span className="font-mono-data font-semibold">{item.amount}</span> — </>}{item.name}
+              </span>
+              {p && (
+                <span className="text-muted-foreground">
+                  <span className="font-mono-data">{qty(p.done)}</span> de <span className="font-mono-data">{qty(p.qty)}</span> en Odoo
+                </span>
+              )}
+            </div>
+            {p && p.qty > 0 && <Bar percent={Math.min(100, Math.floor((p.done / p.qty) * 100))} label={`Avance de ${item.name}`} />}
+            {sat && (sat.code ? (
+              <p className="text-xs text-muted-foreground">
+                Clave SAT <span className="font-mono-data font-semibold text-data">{sat.code}</span>
+                {!sat.inList && <span className="font-medium text-warning"> (fuera de la lista de OHD, validar)</span>}
+              </p>
+            ) : <p className="text-xs font-medium text-warning">Sin clave SAT — Mary elige/valida</p>)}
+          </li>
+        );
+      })}
+    </ul>
+  );
+  if (items.length <= VISIBLE_LINES) return list;
+  return (
+    <details className="group">
+      <summary className="flex min-h-11 cursor-pointer list-none items-center gap-1.5 rounded-lg text-sm font-semibold text-foreground focus-visible:outline-2 focus-visible:outline-ring">
+        <ChevronRight className="size-4 text-muted-foreground transition-transform group-open:rotate-90" aria-hidden="true" />
+        Ver <span className="font-mono-data">{items.length}</span> partidas
+        {missingSat > 0 && <span className="font-medium text-warning">· <span className="font-mono-data">{missingSat}</span> sin clave SAT</span>}
+      </summary>
+      {list}
+    </details>
+  );
+}
+
+function RequestCard({ request, meta, action, progress, now }: {
+  request: InvoiceRequest; meta?: OrderNoteMeta; action?: React.ReactNode; progress?: LineProgress[]; now: Date;
+}) {
   // PO y requisitor salen de la orden en Odoo (nota, client_order_ref, origin/requisitor) o de lo guardado en la solicitud.
   const poNumber = meta?.poNumber ?? request.customerReference;
   const requester = meta?.clientContact ?? request.requester ?? null;
   const isFactura = request.type === 'factura';
+  const pending = request.status === 'pendiente';
+  const days = pending ? businessDaysSince(request.requestedAt, now) : 0;
+  const percent = progressPercent(progress);
   return (
-    <li className="rounded-2xl border border-border bg-card p-4 space-y-2.5">
+    <li className="space-y-2.5 rounded-xl border border-border bg-card p-4">
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-mono-data text-base font-bold text-foreground">{request.orderName}</span>
+        <CopyButton value={request.orderName} label={`Copiar SO ${request.orderName}`} />
         <Badge variant={isFactura ? 'default' : 'info'} size="md">{isFactura ? (request.lines?.length && request.partial !== false ? 'Factura parcial' : 'Factura') : 'Remisión'}</Badge>
-        <span className="text-sm text-foreground">{request.partnerName}</span>
+        {pending && <Badge variant={days > OLD_REQUEST_DAYS ? 'warning' : 'muted'} size="md">{ageLabel(days)}</Badge>}
+        {!pending && <span className="text-sm text-foreground">{request.partnerName}</span>}
+        {percent !== null && <span className="ml-auto text-sm text-muted-foreground"><span className="font-mono-data font-bold text-foreground">{percent}%</span> en Odoo</span>}
       </div>
       <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-sm">
         <span className="flex items-center gap-1">
@@ -95,43 +158,10 @@ function RequestCard({ request, meta, action, progress }: { request: InvoiceRequ
           ) : <span className="text-muted-foreground">Sin requisitor</span>}
         </span>
       </div>
-      {request.lines && request.lines.length > 0 && (
-        <ul className="space-y-0.5 text-sm text-foreground">
-          {request.lines.map(l => {
-            const p = progress?.find(x => x.lineId === l.lineId);
-            return (
-              <li key={l.lineId}>
-                <span className="font-mono-data font-semibold">{qty(l.qty)}</span>{l.unit ? ` ${l.unit}` : ''} — {l.name}
-                {p && (
-                  <span className="text-muted-foreground"> · <span className="font-mono-data">{qty(p.done)}</span> de <span className="font-mono-data">{qty(p.qty)}</span> en Odoo</span>
-                )}
-              </li>
-            );
-          })}
-        </ul>
-      )}
-      {request.satKeys && request.satKeys.length > 0 && (
-        <div className="rounded-xl border border-border bg-background/40 px-3 py-2 space-y-1">
-          <p className="text-xs font-medium text-muted-foreground">Claves SAT (OHD)</p>
-          <ul className="space-y-0.5 text-sm text-foreground">
-            {request.satKeys.map(k => (
-              <li key={k.lineId} className="flex flex-wrap items-baseline gap-x-2">
-                <span className="text-secondary-foreground">{k.name}:</span>
-                {k.code ? (
-                  <>
-                    <span className="font-mono-data font-semibold text-data">{k.code}</span>
-                    {!k.inList && <span className="text-xs font-medium text-warning">(fuera de la lista de OHD, validar)</span>}
-                  </>
-                ) : (
-                  <span className="text-xs font-medium text-warning">Sin clave SAT — Mary elige/valida</span>
-                )}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
+      {isFactura && !request.lines?.length && <p className="text-sm text-foreground">Factura de la orden completa</p>}
+      <RequestLines request={request} progress={progress} />
       {request.note && (
-        <p className="rounded-xl border border-border bg-muted/30 px-3 py-2 text-sm text-foreground">
+        <p className="rounded-lg bg-muted/40 px-3 py-2 text-sm text-foreground">
           <span className="font-medium text-muted-foreground">Nota:</span> {request.note}
         </p>
       )}
@@ -146,56 +176,94 @@ function RequestCard({ request, meta, action, progress }: { request: InvoiceRequ
   );
 }
 
+function GroupSection({ group, logo, children }: { group: RequestGroup; logo?: boolean; children: (r: InvoiceRequest) => React.ReactNode }) {
+  return (
+    <section className="space-y-2">
+      <h3 className="flex items-center gap-2 text-sm font-semibold text-foreground">
+        {logo && <CompanyBadge company={group.label} size="sm" />}
+        {group.label}
+        <span className="font-mono-data font-medium text-muted-foreground">{group.requests.length}</span>
+      </h3>
+      <ul className="space-y-2">{group.requests.map(children)}</ul>
+    </section>
+  );
+}
+
+const errorText = (error: unknown) => (error instanceof Error ? error.message : '');
+
 export default function RequestsTab() {
   const query = useInvoiceRequests();
   const markDone = useMarkInvoiceRequestDone();
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [view, setView] = useState<'pending' | 'done'>('pending');
+  const [type, setType] = useState<TypeFilter>('all');
   const { orders } = useOdooOrders();
   const metaByOrder = useMemo(() => new Map(orders.map(o => [o.id, extractOrderNoteMeta(o)])), [orders]);
 
   const trimmedQuery = search.trim().toLowerCase();
+  const history = useDoneHistory({ q: useDebounced(trimmedQuery), type, enabled: view === 'done' });
 
-  const { pending, done, totalCount } = useMemo(() => {
-    const all = query.data?.requests ?? [];
-    const filtered = trimmedQuery ? all.filter(r => matchesRequestSearch(r, trimmedQuery, metaByOrder.get(r.orderId))) : all;
-    return {
-      totalCount: all.length,
-      pending: filtered
-        .filter(r => r.status === 'pendiente')
-        .sort((a, b) => a.requestedAt.localeCompare(b.requestedAt)),
-      done: filtered
-        .filter(r => r.status === 'hecha')
-        .sort((a, b) => (b.doneAt ?? '').localeCompare(a.doneAt ?? ''))
-        .slice(0, MAX_DONE_SHOWN),
-    };
-  }, [query.data?.requests, trimmedQuery, metaByOrder]);
+  const { pendingTotal, pendingGroups, pendingShown } = useMemo(() => {
+    const all = (query.data?.requests ?? []).filter(r => r.status === 'pendiente');
+    const filtered = all.filter(r =>
+      (type === 'all' || r.type === type) && matchesRequestSearch(r, trimmedQuery, metaByOrder.get(r.orderId)));
+    return { pendingTotal: all.length, pendingShown: filtered.length, pendingGroups: groupPendingByClient(filtered) };
+  }, [query.data?.requests, trimmedQuery, type, metaByOrder]);
+
+  const doneRequests = useMemo(() => history.data?.pages.flatMap(p => p.requests) ?? [], [history.data]);
+  const doneGroups = useMemo(() => groupDoneByMonth(doneRequests), [doneRequests]);
+  const doneTotal = history.data?.pages[0]?.total;
 
   if (query.isLoading) return <RequestsSkeleton />;
   if (!query.data) {
     return (
-      <div role="alert" className="rounded-2xl border border-destructive/30 bg-destructive/10 p-4 text-sm text-destructive">
-        No se pudieron cargar las solicitudes. {query.error instanceof Error ? query.error.message : ''}
+      <div role="alert" className="rounded-xl border border-destructive/30 bg-destructive/10 p-4 text-sm text-destructive">
+        No se pudieron cargar las solicitudes. {errorText(query.error)}
       </div>
     );
   }
 
+  const now = new Date();
+  const filtering = trimmedQuery !== '' || type !== 'all';
+  const clearFilters = () => { setSearch(''); setType('all'); };
+  const noMatch = (
+    <EmptyState
+      title="Ninguna solicitud coincide con el filtro"
+      action={<Button type="button" variant="secondary" size="lg" onClick={clearFilters}>Limpiar filtros</Button>}
+    />
+  );
+
   return (
     <div className="space-y-5">
       {query.isError && (
-        <div role="alert" className="rounded-2xl border border-warning/30 bg-warning/10 p-4 text-sm text-warning">
-          No se pudo actualizar la lista; se muestran las últimas solicitudes cargadas. {query.error instanceof Error ? query.error.message : ''}
+        <div role="alert" className="rounded-xl border border-warning/30 bg-warning/10 p-4 text-sm text-warning">
+          No se pudo actualizar la lista; se muestran las últimas solicitudes cargadas. {errorText(query.error)}
         </div>
       )}
       {markDone.isError && (
-        <div role="alert" className="rounded-2xl border border-destructive/30 bg-destructive/10 p-4 text-sm text-destructive">
-          {markDone.error instanceof Error ? markDone.error.message : 'No se pudo marcar como hecha.'}
+        <div role="alert" className="rounded-xl border border-destructive/30 bg-destructive/10 p-4 text-sm text-destructive">
+          {errorText(markDone.error) || 'No se pudo marcar como hecha.'}
         </div>
       )}
 
-      {totalCount > 0 && (
-        <search aria-label="Buscar solicitudes" className="block max-w-md">
+      <div className="flex flex-wrap items-center gap-3">
+        <SegmentedControl
+          label="Ver solicitudes"
+          value={view}
+          onChange={setView}
+          options={[
+            { value: 'pending', label: <>Pendientes (<span className="font-mono-data">{pendingTotal}</span>)</> },
+            { value: 'done', label: 'Hechas' },
+          ]}
+        />
+        <SegmentedControl<TypeFilter>
+          label="Tipo de solicitud"
+          value={type}
+          onChange={setType}
+          options={[{ value: 'all', label: 'Todas' }, { value: 'factura', label: 'Factura' }, { value: 'remision', label: 'Remisión' }]}
+        />
+        <search aria-label="Buscar solicitudes" className="block min-w-64 max-w-md flex-1">
           <div className="relative">
             <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
             <label htmlFor="requests-search" className="sr-only">Buscar por SO, cliente, PO, nota o quien pidió</label>
@@ -209,7 +277,7 @@ export default function RequestsTab() {
                   setSearch('');
                 }
               }}
-              placeholder="Filtrar por SO, cliente, PO, nota o solicitante…"
+              placeholder="SO, cliente, PO, nota o solicitante…"
               className={search ? 'pl-10 pr-10' : 'pl-10'}
             />
             {search && (
@@ -225,34 +293,20 @@ export default function RequestsTab() {
             )}
           </div>
         </search>
-      )}
+      </div>
 
-      {trimmedQuery && pending.length === 0 && done.length === 0 ? (
-        <div className="flex flex-col items-center gap-3 rounded-2xl border border-border bg-card px-6 py-10 text-center">
-          <p className="text-base font-semibold text-foreground">Ninguna solicitud coincide con "{search.trim()}"</p>
-          <Button type="button" variant="secondary" className="min-h-11 rounded-xl px-4 text-sm font-semibold" onClick={() => setSearch('')}>
-            Limpiar búsqueda
-          </Button>
-        </div>
-      ) : (
-        <>
-          <SegmentedControl
-            label="Ver solicitudes"
-            value={view}
-            onChange={setView}
-            options={[
-              { value: 'pending', label: <>Pendientes (<span className="font-mono-data">{pending.length}</span>)</> },
-              { value: 'done', label: <>Hechas (<span className="font-mono-data">{done.length}</span>)</> },
-            ]}
-          />
-          {view === 'pending' ? (
-          <section aria-labelledby="req-pend" className="space-y-3">
-            <h2 id="req-pend" className="sr-only">Solicitudes pendientes</h2>
-            {pending.length === 0 && <EmptyState title="No hay solicitudes pendientes" hint="Se piden desde Órdenes: marca partidas y usa «Pedir factura o remisión»." />}
-            <ul className="space-y-3">
-              {pending.map(r => (
+      {view === 'pending' ? (
+        <section aria-labelledby="req-pend" className="space-y-5">
+          <h2 id="req-pend" className="sr-only">Solicitudes pendientes</h2>
+          {pendingShown === 0 && (filtering && pendingTotal > 0
+            ? noMatch
+            : <EmptyState title="No hay solicitudes pendientes" hint="Se piden desde Órdenes: marca partidas y usa «Pedir factura o remisión»." />)}
+          {pendingGroups.map(group => (
+            <GroupSection key={group.key} group={group} logo>
+              {r => (
                 <RequestCard
                   key={r.id}
+                  now={now}
                   request={r}
                   meta={metaByOrder.get(r.orderId)}
                   progress={query.data.progress?.[r.id]}
@@ -271,18 +325,36 @@ export default function RequestsTab() {
                     <Button type="button" size="lg" variant="secondary" onClick={() => setConfirmId(r.id)}>Marcar como hecha</Button>
                   )}
                 />
-              ))}
-            </ul>
-          </section>
-          ) : (
-          <section aria-labelledby="req-done" className="space-y-3">
-            <h2 id="req-done" className="sr-only">Solicitudes hechas</h2>
-            <p className="text-sm text-muted-foreground">Se muestran las {MAX_DONE_SHOWN} más recientes.</p>
-            {done.length === 0 && <p className="rounded-2xl border border-border bg-card px-6 py-12 text-center text-sm text-muted-foreground">Todavía no hay solicitudes hechas.</p>}
-            <ul className="space-y-3">{done.map(r => <RequestCard key={r.id} request={r} meta={metaByOrder.get(r.orderId)} />)}</ul>
-          </section>
+              )}
+            </GroupSection>
+          ))}
+        </section>
+      ) : (
+        <section aria-labelledby="req-done" className="space-y-5">
+          <h2 id="req-done" className="sr-only">Solicitudes hechas</h2>
+          {history.isError && (
+            <div role="alert" className="rounded-xl border border-destructive/30 bg-destructive/10 p-4 text-sm text-destructive">
+              No se pudo cargar el historial. {errorText(history.error)}
+            </div>
           )}
-        </>
+          {history.isLoading && <RequestsSkeleton />}
+          {doneTotal !== undefined && doneTotal > 0 && (
+            <p className="text-sm text-muted-foreground" role="status">
+              <span className="font-mono-data">{doneRequests.length}</span> de <span className="font-mono-data">{doneTotal}</span> hechas
+            </p>
+          )}
+          {doneTotal === 0 && (filtering ? noMatch : <EmptyState title="Todavía no hay solicitudes hechas" />)}
+          {doneGroups.map(group => (
+            <GroupSection key={group.key} group={group}>
+              {r => <RequestCard key={r.id} now={now} request={r} meta={metaByOrder.get(r.orderId)} />}
+            </GroupSection>
+          ))}
+          {history.hasNextPage && (
+            <Button type="button" size="lg" variant="secondary" disabled={history.isFetchingNextPage} onClick={() => void history.fetchNextPage()}>
+              {history.isFetchingNextPage ? 'Cargando…' : 'Cargar más'}
+            </Button>
+          )}
+        </section>
       )}
     </div>
   );

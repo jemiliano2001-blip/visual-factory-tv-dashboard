@@ -45,6 +45,7 @@ import SelectionBar from '../components/admin/SelectionBar';
 import { AssignEngineerDialog, MyOrdersSubtabBar } from '../components/admin/AssignEngineerDialog';
 import ConfigTab from '../components/admin/ConfigTab';
 import RequestsTab from '../components/admin/RequestsTab';
+import InvoicedTab from '../components/admin/InvoicedTab';
 import TruncatedNotice from '../components/admin/TruncatedNotice';
 import { AdminLoadingSkeleton } from '../components/admin/AdminLoadingSkeletons';
 import { loadErrorLabel } from '../services/orderLoadError';
@@ -657,10 +658,12 @@ export default function AdminPanel() {
                     {selectedCount > 0 ? `Excel (${selectedCount})` : 'Excel'}
                   </Button>
                 )}
-                <Button type="button" variant="secondary" className={BIG_BUTTON} onClick={() => refetch()} disabled={isFetching}>
-                  <RefreshCw className={isFetching ? 'animate-spin text-primary' : ''} />
-                  Actualizar
-                </Button>
+                {activeTab !== 'invoiced' && (
+                  <Button type="button" variant="secondary" className={BIG_BUTTON} onClick={() => refetch()} disabled={isFetching}>
+                    <RefreshCw className={isFetching ? 'animate-spin text-primary' : ''} />
+                    Actualizar
+                  </Button>
+                )}
               </div>
             </div>
 
@@ -802,6 +805,8 @@ export default function AdminPanel() {
               )}
 
               {activeTab === 'requests' && <div className="mt-5"><RequestsTab /></div>}
+
+              {activeTab === 'invoiced' && <div className="mt-5"><InvoicedTab onOpenDetail={setDetailOrder} /></div>}
 
               {activeTab === 'config' && <div className="mt-5"><ConfigTab orders={orders} /></div>}
             </div>

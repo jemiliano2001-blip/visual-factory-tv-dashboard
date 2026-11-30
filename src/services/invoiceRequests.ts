@@ -4,7 +4,7 @@
  * el último estado bueno (mismo esquema de auth que services/odoo.ts).
  */
 import { getIdTokenOrThrow } from '../firebase';
-import type { InvoiceRequest, InvoiceRequestsState, RequestDraft, RequestsProgress, SkippedRequest } from '../../shared/invoiceRequests';
+import type { DoneHistoryPage, InvoiceRequest, InvoiceRequestsState, RequestDraft, RequestsProgress, SkippedRequest } from '../../shared/invoiceRequests';
 
 /** Lo que devuelve el GET: el estado más el avance en Odoo de las pendientes (puede faltar). */
 export type InvoiceRequestsView = InvoiceRequestsState & { progress?: RequestsProgress };
@@ -63,6 +63,11 @@ export const submitInvoiceRequests = (drafts: RequestDraft[], idempotencyKey?: s
     45000,
     key ? { 'Idempotency-Key': key } : undefined,
   );
+};
+
+export const fetchDoneHistory = (params: { q: string; type: string; offset: number }) => {
+  const query = new URLSearchParams({ q: params.q, type: params.type, offset: String(params.offset) });
+  return request<DoneHistoryPage>(`/history?${query}`, 'GET');
 };
 
 export const markInvoiceRequestDoneRemote = (id: string) =>

@@ -6,7 +6,7 @@
 import { useMemo, useState } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import {
-  BarChart3, Building2, FileText, MoreHorizontal, Settings, Tv, Sun, Moon, Wrench,
+  Archive, BarChart3, Building2, FileText, MoreHorizontal, Settings, Tv, Sun, Moon, Wrench,
   type LucideIcon,
 } from 'lucide-react';
 import { parseAdminFilters, type AdminFilters } from '../../services/adminFilters';
@@ -19,7 +19,7 @@ import { Drawer, DrawerContent, DrawerHeader, DrawerTitle } from '../ui/drawer';
 import { useAdminTheme } from '../../hooks/useAdminTheme';
 
 const SECTION_ICON: Record<AdminSectionId, LucideIcon> = {
-  company: Building2, toolcrib: Wrench, requests: FileText, config: Settings,
+  company: Building2, toolcrib: Wrench, requests: FileText, invoiced: Archive, config: Settings,
 };
 
 export function useAdminSection(): { onAdmin: boolean; filters: AdminFilters | null; section: AdminSectionId | null } {
@@ -168,6 +168,7 @@ export function AdminMobileNav() {
           </DrawerHeader>
           <div className="space-y-1 px-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
             {moreItem(adminSectionHref('requests', filters), 'Solicitudes', FileText, { replace: true, count: pending, active: section === 'requests' })}
+            {moreItem(adminSectionHref('invoiced', filters), 'Facturadas', Archive, { replace: true, active: section === 'invoiced' })}
             {moreItem(adminSectionHref('config', filters), 'Configuración', Settings, { replace: true, active: section === 'config' })}
             {moreItem('/stats', 'Estadísticas', BarChart3)}
             {moreItem('/', 'TV en vivo', Tv)}

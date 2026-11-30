@@ -80,6 +80,15 @@ export interface OdooSaleOrder {
   delivery_times?: string | null;
   /** Indicador de visualización en tablero en Odoo (res.partner) */
   show_in_dashboard?: boolean;
+  /** Facturas de la orden; solo vienen en la búsqueda de facturadas. */
+  invoices?: OdooInvoice[];
+}
+
+export interface OdooInvoice {
+  name: string;
+  /** 'draft' | 'posted' | 'cancel' */
+  state: string;
+  date: string | null;
 }
 
 export interface OdooDelivery {
@@ -148,6 +157,23 @@ export async function fetchInvoiceableOrders(): Promise<OdooOrdersResponse> {
     throw new Error(errorBody.error || `Error HTTP ${response.status}`);
   }
   return await response.json() as OdooOrdersResponse;
+}
+
+/** Búsqueda bajo demanda sobre las órdenes ya facturadas (sin `q`: las más recientes). */
+export async function searchInvoicedOrders(q: string, offset: number): Promise<{ orders: OdooSaleOrder[]; hasMore: boolean }> {
+  const headers = await getAuthHeaders();
+  const params = new URLSearchParams({ q, offset: String(offset) });
+  let response: Response;
+  try {
+    response = await fetch(`${PROXY_BASE}/api/odoo/invoiced-orders?${params}`, { signal: AbortSignal.timeout(60000), headers });
+  } catch (err) {
+    throw new Error('No se pudo conectar con el servidor.', { cause: err });
+  }
+  if (!response.ok) {
+    const errorBody = await response.json().catch(() => ({})) as { error?: string };
+    throw new Error(errorBody.error || `Error HTTP ${response.status}`);
+  }
+  return await response.json() as { orders: OdooSaleOrder[]; hasMore: boolean };
 }
 
 // ─── Utilidades de display ─────────────────────────────────────────────────────

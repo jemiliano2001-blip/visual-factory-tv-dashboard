@@ -314,6 +314,59 @@ function trim(state: InvoiceRequestsState): InvoiceRequestsState {
   return out;
 }
 
+/** Hechas que `next` ya no conserva (por el recorte de `trim`): quien escribe las manda al archivo. */
+export function droppedRequests(prev: InvoiceRequestsState, next: InvoiceRequestsState): InvoiceRequest[] {
+  const kept = new Set(next.requests.map(r => r.id));
+  return prev.requests.filter(r => r.status === 'hecha' && !kept.has(r.id));
+}
+
+/** `q` ya viene en minúsculas y sin espacios a los lados; `extra` = PO/requisitor leídos de la nota. */
+export function matchesRequestSearch(
+  request: InvoiceRequest,
+  q: string,
+  extra?: { poNumber?: string | null; clientContact?: string | null },
+): boolean {
+  if (!q) return true;
+  const fields = [
+    request.orderName,
+    extra?.poNumber ?? '',
+    extra?.clientContact ?? '',
+    request.partnerName,
+    request.customerReference ?? '',
+    request.requester ?? '',
+    actorLabel(request.requestedBy),
+    request.requestedBy.email ?? '',
+    request.note ?? '',
+    ...(request.lines?.map(l => l.name) ?? []),
+    ...(request.satKeys?.map(k => `${k.name} ${k.code ?? ''}`) ?? []),
+  ];
+  return fields.some(f => f.toLowerCase().includes(q));
+}
+
+export const HISTORY_PAGE_SIZE = 50;
+export interface DoneHistoryPage { requests: InvoiceRequest[]; total: number }
+
+/** Hechas del documento + archivo (sin repetir), de la más reciente a la más vieja, filtradas y paginadas. */
+export function queryDoneHistory(
+  state: InvoiceRequestsState,
+  archived: unknown[],
+  params: { q?: unknown; offset?: unknown; type?: unknown },
+): DoneHistoryPage {
+  const q = typeof params.q === 'string' ? params.q.trim().toLowerCase().slice(0, 100) : '';
+  const offset = Math.max(0, Math.floor(Number(params.offset) || 0));
+  const byId = new Map<string, InvoiceRequest>();
+  for (const raw of archived) {
+    const r = parseRequest(raw);
+    if (r) byId.set(r.id, r);
+  }
+  for (const r of state.requests) byId.set(r.id, r);
+  const matches = [...byId.values()]
+    .filter(r => r.status === 'hecha' && matchesRequestSearch(r, q))
+    .filter(r => (params.type === 'factura' || params.type === 'remision' ? r.type === params.type : true))
+    .sort((a, b) => (b.doneAt ?? '').localeCompare(a.doneAt ?? ''));
+  return { requests: matches.slice(offset, offset + HISTORY_PAGE_SIZE), total: matches.length };
+}
+
 export function normalizeInvoiceRequests(raw: unknown): InvoiceRequestsState {
   const source = isRecord(raw) ? raw : {};
   const requests: InvoiceRequest[] = [];

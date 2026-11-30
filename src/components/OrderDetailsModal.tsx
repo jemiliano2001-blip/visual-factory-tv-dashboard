@@ -18,6 +18,7 @@ import { pendingRequestsByOrder } from '../../shared/invoiceRequests';
 import { RequestDialog, RequestBadges } from './RequestDialog';
 import { Button } from './ui/button';
 import { CopyButton } from './CopyButton';
+import { Badge } from './ui/badge';
 import {
   Drawer,
   DrawerContent,
@@ -49,11 +50,42 @@ function formatSafeQty(value: unknown): string {
   return typeof value === 'number' && Number.isFinite(value) ? value.toFixed(2) : '0.00';
 }
 
+const INVOICE_STATES: Record<string, string> = { draft: 'Borrador', posted: 'Publicada', cancel: 'Cancelada' };
+const DELIVERY_STATES: Record<string, string> = {
+  draft: 'Borrador', waiting: 'En espera', confirmed: 'En espera', assigned: 'Lista', done: 'Hecha', cancel: 'Cancelada',
+};
+
+function HistoryList({ title, empty, items }: { title: string; empty: string; items: Array<{ name: string; detail: string; date: string | null }> }) {
+  return (
+    <section className="rounded-xl border border-border bg-card/30">
+      <h4 className="border-b border-border px-4 py-2 text-sm font-semibold text-foreground">{title}</h4>
+      {items.length === 0 ? <p className="px-4 py-3 text-sm text-muted-foreground">{empty}</p> : (
+        <ul className="divide-y divide-border">
+          {items.map((item, idx) => {
+            const date = parseOdooDate(item.date);
+            return (
+              <li key={`${item.name}-${idx}`} className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 text-sm">
+                <span className="flex items-center gap-1 font-mono-data font-semibold text-foreground">
+                  {item.name}
+                  <CopyButton value={item.name} label={`Copiar ${item.name}`} />
+                </span>
+                <span className="text-muted-foreground">{item.detail}{date && <> · <span className="font-mono-data">{format(date, 'dd/MM/yyyy')}</span></>}</span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
+  );
+}
+
 export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({ order, isOpen, onClose }) => {
   const isMobile = useMobile();
   const [requestOpen, setRequestOpen] = useState(false);
   // La TV pública entra con sesión anónima: el servidor la rechaza, así que no ofrece pedir.
-  const canRequest = !!auth.currentUser && !auth.currentUser.isAnonymous;
+  // Una orden ya facturada se consulta en solo lectura: sin urgencia ni solicitudes.
+  const invoiced = order?.invoice_status === 'invoiced';
+  const canRequest = !invoiced && !!auth.currentUser && !auth.currentUser.isAnonymous;
   const invoiceRequests = useInvoiceRequests({ enabled: isOpen && canRequest });
 
   if (!order) return null;
@@ -76,17 +108,18 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({ order, isO
   const orderStatus = getOrderStatus(order);
   const poNumber = order.customer_reference?.trim() || extractOrderNoteMeta(order).poNumber;
 
+  const level = invoiced ? null : orderStatus.level;
   const deliveryValueClass =
-    orderStatus.level === 'overdue'
+    level === 'overdue'
       ? 'text-destructive font-semibold'
-      : orderStatus.level === 'warning'
+      : level === 'warning'
         ? 'text-warning font-semibold'
         : 'text-foreground font-medium';
 
   const deliveryIconClass =
-    orderStatus.level === 'overdue'
+    level === 'overdue'
       ? 'text-destructive'
-      : orderStatus.level === 'warning'
+      : level === 'warning'
         ? 'text-warning'
         : 'text-muted-foreground';
 
@@ -144,15 +177,32 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({ order, isO
             {order.name}
           </span>
           <CopyButton value={order.name} label={`Copiar SO ${order.name}`} />
+          {invoiced ? <Badge variant="success" size="md">Facturada</Badge> : (
           <span className={`inline-flex items-center px-2 py-0.5 sm:px-3 sm:py-1 rounded-full text-xs sm:text-xs font-bold uppercase tracking-wider border transition-colors duration-200 ${PRIORITY_COLORS[priority]}`}>
             {PRIORITY_LABELS[priority]}
           </span>
+          )}
         </div>
         <p className="text-sm sm:text-base md:text-lg font-medium text-secondary-foreground mt-0.5 truncate" title={order.partner_name}>
           {getSmartCompanyName(order.partner_name, 'header')}
         </p>
         <RequestBadges requests={pendingRequests} />
       </div>
+    </div>
+  );
+
+  const history = invoiced && (
+    <div className="mb-6 grid gap-4 sm:grid-cols-2">
+      <HistoryList
+        title="Facturas"
+        empty={order.invoices ? 'Sin facturas ligadas' : 'Odoo no devolvió las facturas'}
+        items={(order.invoices ?? []).map(i => ({ name: i.name, detail: INVOICE_STATES[i.state] ?? i.state, date: i.date }))}
+      />
+      <HistoryList
+        title="Remisiones"
+        empty="Sin remisiones ligadas"
+        items={order.deliveries.map(d => ({ name: d.name, detail: DELIVERY_STATES[d.state] ?? d.state, date: d.date_done }))}
+      />
     </div>
   );
 
@@ -220,6 +270,12 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({ order, isO
                             {formatSafeQty(line.qty)}
                           </span>
                         </div>
+                        {invoiced && (
+                          <div className="flex flex-col items-center">
+                            <span className="text-xs text-muted-foreground font-medium">Facturado</span>
+                            <span className="text-base font-bold text-secondary-foreground font-mono-data leading-tight">{formatSafeQty(line.invoiced)}</span>
+                          </div>
+                        )}
                         <div className="flex flex-col items-end">
                           <span className="text-xs text-muted-foreground uppercase tracking-wider font-bold">Entregado</span>
                           <span className={`px-2.5 py-0.5 rounded-md text-sm font-bold font-mono-data ${
@@ -236,6 +292,8 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({ order, isO
                 })}
               </div>
             </div>
+
+            {history}
 
             {order.note && (
               <div className="mt-6">
@@ -297,6 +355,7 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({ order, isO
                       <th scope="col" className="px-3 py-3 sm:px-5 sm:py-4 font-bold text-muted-foreground uppercase tracking-wider text-xs sm:text-xs">Descripción</th>
                       <th scope="col" className="px-3 py-3 sm:px-5 sm:py-4 font-bold text-muted-foreground uppercase tracking-wider text-xs sm:text-xs w-20 sm:w-28 text-right">Cant.</th>
                       <th scope="col" className="px-3 py-3 sm:px-5 sm:py-4 font-bold text-muted-foreground uppercase tracking-wider text-xs sm:text-xs w-20 sm:w-28 text-right">Entregado</th>
+                      {invoiced && <th scope="col" className="px-3 py-3 sm:px-5 sm:py-4 font-bold text-muted-foreground uppercase tracking-wider text-xs w-28 text-right">Facturado</th>}
                       <th scope="col" className="px-3 py-3 sm:px-5 sm:py-4 font-bold text-muted-foreground uppercase tracking-wider text-xs sm:text-xs w-14 sm:w-16 text-center">Status</th>
                     </tr>
                   </thead>
@@ -325,6 +384,7 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({ order, isO
                               {formatSafeQty(line.delivered)}
                             </span>
                           </td>
+                          {invoiced && <td className="px-3 py-3 sm:px-5 sm:py-4 text-right font-mono-data text-muted-foreground">{formatSafeQty(line.invoiced)}</td>}
                           <td className="px-3 py-3 sm:px-5 sm:py-4 text-center">
                             {isComplete ? (
                               <CheckCircle2 className="w-4 h-4 text-success mx-auto" aria-label="Completada" />
@@ -343,6 +403,8 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({ order, isO
               </div>
             </div>
           </div>
+
+          {history}
 
           {order.note && (
             <div className="mt-8 animate-in fade-in slide-in-from-bottom-2 duration-500">

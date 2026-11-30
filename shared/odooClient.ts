@@ -1,3 +1,4 @@
+import { buildOrderSearchDomain } from './orderQuery';
 import { commitmentFromNote } from './deliveryTerm';
 
 export interface OdooClientLogger {
@@ -103,6 +104,8 @@ export interface NormalizedInvoiceableOrder {
   deliveries: Array<{ name: string; state: string; date_done: string | null }>;
   delivery_times: string | null;
   show_in_dashboard: boolean;
+  /** Solo en la búsqueda de facturadas; ausente si Odoo no dejó leerlas. */
+  invoices?: Array<{ name: string; state: string; date: string | null }>;
 }
 
 export interface OdooOrderMeta {
@@ -124,6 +127,8 @@ const cleanCompactText = (v: unknown): string | null => {
 
 /** Tope de órdenes por consulta; si Odoo tiene más, la respuesta lo avisa con `truncated`. */
 const MAX_INVOICEABLE_ORDERS = 1000;
+/** Página de la búsqueda de facturadas: cada orden cuesta líneas y traslados. */
+export const INVOICED_PAGE_SIZE = 30;
 
 export class OdooClient {
   private readonly url: string;
@@ -380,6 +385,44 @@ export class OdooClient {
     const truncated = found.length > MAX_INVOICEABLE_ORDERS;
     const ids = truncated ? found.slice(0, MAX_INVOICEABLE_ORDERS) : found;
     return { orders: await this.readNormalizedOrders(ids), truncated };
+  }
+
+  /** Búsqueda bajo demanda sobre todas las órdenes ya facturadas, de la más reciente a la más vieja. */
+  async searchInvoicedOrders(query: string, offset = 0): Promise<{ orders: NormalizedInvoiceableOrder[]; hasMore: boolean }> {
+    const found = await this.odooCall<number[]>(
+      'sale.order',
+      'search',
+      [[['invoice_status', '=', 'invoiced'], ['state', 'in', ['sale', 'done']], ...buildOrderSearchDomain(query)]],
+      { limit: INVOICED_PAGE_SIZE + 1, offset, order: 'date_order desc, id desc' },
+    );
+    const ids = found.slice(0, INVOICED_PAGE_SIZE);
+    const orders = await this.readNormalizedOrders(ids);
+    orders.sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id));
+    await this.attachInvoices(orders);
+    return { orders, hasMore: found.length > INVOICED_PAGE_SIZE };
+  }
+
+  private async attachInvoices(orders: NormalizedInvoiceableOrder[]): Promise<void> {
+    if (!orders.length) return;
+    try {
+      const links = await this.odooCall<Array<{ id: number; invoice_ids: number[] }>>(
+        'sale.order', 'read', [orders.map(o => o.id)], { fields: ['invoice_ids'] },
+      );
+      const moveIds = Array.from(new Set(links.flatMap(l => l.invoice_ids ?? [])));
+      const moves = moveIds.length
+        ? await this.odooCall<Array<{ id: number; name: string | false; state: string; invoice_date: string | false }>>(
+          'account.move', 'read', [moveIds], { fields: ['name', 'state', 'invoice_date'] },
+        )
+        : [];
+      const byId = new Map(moves.map(m => [m.id, m]));
+      for (const order of orders) {
+        order.invoices = (links.find(l => l.id === order.id)?.invoice_ids ?? [])
+          .flatMap(id => byId.get(id) ?? [])
+          .map(m => ({ name: m.name || 'Borrador', state: m.state, date: m.invoice_date || null }));
+      }
+    } catch (err) {
+      this.log.warn(`[Odoo] No se pudieron leer las facturas: ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
 
   /**

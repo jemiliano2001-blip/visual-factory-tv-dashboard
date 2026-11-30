@@ -36,7 +36,7 @@ test('las reglas cubren las colecciones de las apps vivas y cierran lo demás', 
   const collections = [
     'company_configs', 'user_settings', 'toolcribParts', 'toolcribDrawings', 'toolcribPrintLogs', 'partAliases',
     'odooSaleOrders', 'syncMeta', 'workOrders', 'analysisRuns', 'purchases', 'toolingPurchases', 'toolcribSets', 'toolcribPartNotes',
-    'work_orders', 'work_orders_history',
+    'work_orders', 'work_orders_history', 'invoice_requests_archive',
   ];
   for (const name of collections) assert.ok(rules.includes(`match /${name}/`), `falta la colección ${name}`);
   assert.ok(/match \/\{document=\*\*\}\s*\{\s*allow read, write: if false;/.test(rules), 'falta el catch-all cerrado');

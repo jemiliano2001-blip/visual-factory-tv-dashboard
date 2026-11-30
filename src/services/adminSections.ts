@@ -9,7 +9,7 @@ import {
 } from './adminFilters';
 import type { OrderStatusFilter } from '../components/admin/orderStatusMeta';
 
-export type AdminSectionId = 'company' | 'toolcrib' | 'requests' | 'config';
+export type AdminSectionId = 'company' | 'toolcrib' | 'requests' | 'invoiced' | 'config';
 
 export interface AdminSection {
   id: AdminSectionId;
@@ -23,6 +23,7 @@ export const ADMIN_SECTIONS: readonly AdminSection[] = [
   { id: 'company', label: 'Por compañía', shortLabel: 'Compañía', group: 'orders', hasToolbar: true },
   { id: 'toolcrib', label: 'Tool Crib', shortLabel: 'Tool Crib', group: 'orders', hasToolbar: true },
   { id: 'requests', label: 'Solicitudes', shortLabel: 'Solicitudes', group: 'orders', hasToolbar: false },
+  { id: 'invoiced', label: 'Facturadas', shortLabel: 'Facturadas', group: 'orders', hasToolbar: false },
   { id: 'config', label: 'Configuración', shortLabel: 'Configuración', group: 'settings', hasToolbar: false },
 ];
 
@@ -37,12 +38,11 @@ export function isInMoreMenu(id: AdminSectionId): boolean {
 }
 
 export function sectionFromFilters(f: AdminFilters): AdminSectionId {
-  if (f.tab === 'requests' || f.tab === 'config') return f.tab;
-  return f.view;
+  return f.tab === 'orders' ? f.view : f.tab;
 }
 
 export function filtersForSection(id: AdminSectionId, f: AdminFilters): AdminFilters {
-  if (id === 'requests' || id === 'config') return { ...f, tab: id };
+  if (id === 'requests' || id === 'invoiced' || id === 'config') return { ...f, tab: id };
   return { ...f, tab: 'orders', view: id };
 }
 

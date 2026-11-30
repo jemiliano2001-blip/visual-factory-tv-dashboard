@@ -29,6 +29,7 @@ import {
   markInvoiceRequestDone, missingMetaOrderIds, normalizeIdempotencyKey, normalizeInvoiceRequests,
   parseCreateRequestsBody, reconcileWithOdoo, recordIdempotencyKey,
   type InvoiceRequestsState, type OdooOrderMetaSnapshot, type OdooOrderSnapshot, type RequestActor,
+  droppedRequests, queryDoneHistory,
 } from './shared/invoiceRequests.ts';
 import { isKnownSatCode } from './shared/satCatalogServer.ts';
 
@@ -100,6 +101,7 @@ const healthRateLimit = createMemoryRateLimiter({
 });
 const readRateLimit = createMemoryRateLimiter({ maxRequests: 120, windowMs: 60_000 });
 const sensitiveRateLimit = createMemoryRateLimiter({ maxRequests: 15, windowMs: 60_000 });
+const searchRateLimit = createMemoryRateLimiter({ maxRequests: 30, windowMs: 60_000 });
 const mutationRateLimit = createMemoryRateLimiter({ maxRequests: 60, windowMs: 60_000 });
 
 // ─── Firebase API Key (para verificar ID tokens sin firebase-admin) ───────────
@@ -256,6 +258,22 @@ app.get('/api/odoo/status', readRateLimit, async (_req: Request, res: Response) 
   }
 });
 
+app.get('/api/odoo/invoiced-orders', searchRateLimit, async (req: Request, res: Response) => {
+  const client = odooClient;
+  if (!client.isConfigured()) {
+    res.status(503).json({ error: 'Odoo no configurado.' });
+    return;
+  }
+  const q = typeof req.query.q === 'string' ? req.query.q : '';
+  const offset = Math.min(100_000, Math.max(0, Math.floor(Number(req.query.offset) || 0)));
+  try {
+    res.json(await client.searchInvoicedOrders(q, offset));
+  } catch (err) {
+    console.error('[Odoo] Error al buscar facturadas:', safeErrorSummary(err));
+    res.status(500).json({ error: 'No se pudieron buscar las órdenes facturadas en Odoo.' });
+  }
+});
+
 app.get('/api/odoo/invoiceable-orders', readRateLimit, async (_req: Request, res: Response) => {
   if (!odooClient.isConfigured()) {
     res.status(503).json({
@@ -377,6 +395,27 @@ app.post('/api/order-assignments/assign', mutationRateLimit, (req: Request, res:
 // ─── Solicitudes de factura/remisión ──────────────────────────────────────────
 // Persistencia local en archivo (ignorado por git); en Firebase vive en Firestore.
 const REQUESTS_FILE = resolve(process.cwd(), '.local-invoice-requests.json');
+const ARCHIVE_FILE = resolve(process.cwd(), '.local-invoice-requests-archive.json');
+
+function readArchive(): { id?: string }[] {
+  try {
+    const data = JSON.parse(readFileSync(ARCHIVE_FILE, 'utf-8'));
+    return Array.isArray(data) ? data : [];
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return [];
+    throw err;
+  }
+}
+
+/** Guarda el estado; lo que el recorte saca de él se conserva en el archivo (primero el archivo). */
+function writeRequests(prev: InvoiceRequestsState, next: InvoiceRequestsState): void {
+  const dropped = droppedRequests(prev, next);
+  if (dropped.length > 0) {
+    const ids = new Set(dropped.map(r => r.id));
+    writeJsonAtomic(ARCHIVE_FILE, [...dropped, ...readArchive().filter(r => !ids.has(r.id ?? ''))]);
+  }
+  writeJsonAtomic(REQUESTS_FILE, next);
+}
 
 function readRequests(): InvoiceRequestsState {
   try {
@@ -423,11 +462,20 @@ app.get('/api/invoice-requests', readRateLimit, async (_req: Request, res: Respo
     const now = new Date().toISOString();
     const out = reconcileWithOdoo(current, orders, now);
     const nextState = backfillRequestMeta(out.state, metaOrders, checkedIds, now);
-    if (nextState !== current) writeJsonAtomic(REQUESTS_FILE, nextState);
+    if (nextState !== current) writeRequests(current, nextState);
     res.json({ ...nextState, progress: out.progress });
   } catch (err) {
     console.error('[InvoiceRequests] Error en GET:', safeErrorSummary(err));
     res.status(500).json({ error: 'No se pudieron consultar las solicitudes.' });
+  }
+});
+
+app.get('/api/invoice-requests/history', readRateLimit, (req: Request, res: Response) => {
+  try {
+    res.json(queryDoneHistory(readRequests(), readArchive(), req.query));
+  } catch (err) {
+    console.error('[InvoiceRequests] Error en GET history:', safeErrorSummary(err));
+    res.status(500).json({ error: 'No se pudo consultar el historial.' });
   }
 });
 
@@ -475,7 +523,7 @@ app.post('/api/invoice-requests', sensitiveRateLimit, async (req: Request, res: 
     let finalState = out.state;
     if (out.created.length > 0) {
       finalState = recordIdempotencyKey(out.state, idempotencyKey, payloadHash, out.created.map(r => r.id), now);
-      writeJsonAtomic(REQUESTS_FILE, finalState);
+      writeRequests(current, finalState);
       odooClient.invalidateOrdersCache();
     }
     res.json({ state: finalState, created: out.created, skipped: out.skipped, notified: false, emailed: false });
@@ -501,7 +549,7 @@ app.post('/api/invoice-requests/:id/done', mutationRateLimit, (req: Request, res
   try {
     const current = readRequests();
     const next = markInvoiceRequestDone(current, id, { actor, now: new Date().toISOString() });
-    if (next !== current) writeJsonAtomic(REQUESTS_FILE, next);
+    if (next !== current) writeRequests(current, next);
     res.json(next);
   } catch (err) {
     const msg = err instanceof Error ? err.message : '';

@@ -8,8 +8,8 @@ import {
   filtersForSection, getSection, hasActiveFilters, isInMoreMenu, restoreSavedFilters, sectionFromFilters,
 } from './adminSections';
 
-test('sección ↔ filtros ida y vuelta para las 4 secciones', () => {
-  assert.equal(ADMIN_SECTIONS.length, 4);
+test('sección ↔ filtros ida y vuelta para las 5 secciones', () => {
+  assert.equal(ADMIN_SECTIONS.length, 5);
   for (const { id } of ADMIN_SECTIONS) {
     assert.equal(sectionFromFilters(filtersForSection(id, DEFAULT_ADMIN_FILTERS)), id);
   }
@@ -46,6 +46,7 @@ test('pestañas que no son de órdenes ignoran la vista', () => {
 
 test('adminSectionHref', () => {
   assert.equal(adminSectionHref('company', null), '/admin');
+  assert.equal(adminSectionHref('invoiced', null), '/admin?tab=invoiced');
   assert.equal(adminSectionHref('toolcrib', null), '/admin?vista=toolcrib');
   assert.equal(
     adminSectionHref('requests', { ...DEFAULT_ADMIN_FILTERS, search: 'x' }),
@@ -56,6 +57,7 @@ test('adminSectionHref', () => {
 test('reparto móvil: 3 fijos y el resto en Más', () => {
   assert.deepEqual([...MOBILE_PRIMARY_SECTIONS], ['company', 'toolcrib', 'requests']);
   assert.ok(isInMoreMenu('config'));
+  assert.ok(isInMoreMenu('invoiced'));
   assert.ok(!isInMoreMenu('requests'));
 });
 

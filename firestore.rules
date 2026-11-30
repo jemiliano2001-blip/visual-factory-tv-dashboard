@@ -239,6 +239,11 @@ service cloud.firestore {
     }
 
     // ── Todo lo demás: denegado ────────────────────────────────────────────
+    // Solicitudes hechas que salen del documento principal; solo el servidor (Admin SDK).
+    match /invoice_requests_archive/{requestId} {
+      allow read, write: if false;
+    }
+
     match /{document=**} {
       allow read, write: if false;
     }

@@ -21,6 +21,8 @@ import {
   markInvoiceRequestDone, missingMetaOrderIds, normalizeIdempotencyKey, normalizeInvoiceRequests,
   parseCreateRequestsBody, reconcileWithOdoo, recordIdempotencyKey,
   type OdooOrderMetaSnapshot, type OdooOrderSnapshot, type RequestActor,
+  droppedRequests, queryDoneHistory,
+  type InvoiceRequestsState,
 } from '../../shared/invoiceRequests';
 import { createMemoryRateLimiter } from '../../shared/rateLimit';
 import { buildAuditEntry, type AuditLogEntry } from '../../shared/auditLog';
@@ -191,6 +193,7 @@ const healthRateLimit = createMemoryRateLimiter({
 });
 const readRateLimit = createMemoryRateLimiter({ maxRequests: 120, windowMs: 60_000 });
 const sensitiveRateLimit = createMemoryRateLimiter({ maxRequests: 15, windowMs: 60_000 });
+const searchRateLimit = createMemoryRateLimiter({ maxRequests: 30, windowMs: 60_000 });
 // Escrituras sin correo (marcar hecha, asignar/soltar): tope holgado contra bucles o abuso.
 const mutationRateLimit = createMemoryRateLimiter({ maxRequests: 60, windowMs: 60_000 });
 
@@ -332,6 +335,22 @@ app.get('/api/odoo/status', readRateLimit, async (_req: Request, res: Response) 
   }
 });
 
+app.get('/api/odoo/invoiced-orders', searchRateLimit, async (req: Request, res: Response) => {
+  const client = getOdooClient();
+  if (!client.isConfigured()) {
+    res.status(503).json({ error: 'Odoo no configurado.' });
+    return;
+  }
+  const q = typeof req.query.q === 'string' ? req.query.q : '';
+  const offset = Math.min(100_000, Math.max(0, Math.floor(Number(req.query.offset) || 0)));
+  try {
+    res.json(await client.searchInvoicedOrders(q, offset));
+  } catch (err) {
+    logger.error('[Odoo] Error al buscar facturadas:', safeErrorSummary(err));
+    res.status(500).json({ error: 'No se pudieron buscar las órdenes facturadas en Odoo.' });
+  }
+});
+
 app.get('/api/odoo/invoiceable-orders', readRateLimit, async (_req: Request, res: Response) => {
   const client = getOdooClient();
   if (!client.isConfigured()) {
@@ -457,6 +476,15 @@ app.post('/api/order-assignments/assign', requireWriteAccess, mutationRateLimit,
 
 // ─── Solicitudes de factura/remisión ──────────────────────────────────────────
 const requestsDoc = () => admin.firestore().doc('visual_factory_state/invoice_requests');
+const requestsArchive = () => admin.firestore().collection('invoice_requests_archive');
+// ponytail: la búsqueda lee el archivo completo hasta este tope; si se llena, paginar en Firestore.
+const MAX_ARCHIVE_READ = 5000;
+
+/** Guarda el estado; lo que el recorte saca de él pasa al archivo en la misma transacción. */
+function writeRequests(tx: admin.firestore.Transaction, prev: InvoiceRequestsState, next: InvoiceRequestsState): void {
+  for (const r of droppedRequests(prev, next)) tx.set(requestsArchive().doc(r.id), r);
+  tx.set(requestsDoc(), next);
+}
 
 // Quién tiene acceso (Hub) y quién edita horarios (claim admin). Solo lectura y solo para editores.
 app.get('/api/team-access', sensitiveRateLimit, async (_req: Request, res: Response) => {
@@ -528,7 +556,7 @@ app.get('/api/invoice-requests', readRateLimit, async (_req: Request, res: Respo
         const txNow = new Date().toISOString();
         const txRec = reconcileWithOdoo(current, orders, txNow);
         const txState = backfillRequestMeta(txRec.state, metaOrders, checkedIds, txNow);
-        if (txState !== current) tx.set(requestsDoc(), txState);
+        if (txState !== current) writeRequests(tx, current, txState);
         return { state: txState, progress: txRec.progress };
       });
       finalState = txOut.state;
@@ -538,6 +566,19 @@ app.get('/api/invoice-requests', readRateLimit, async (_req: Request, res: Respo
   } catch (err) {
     logger.error('[InvoiceRequests] Error en GET:', safeErrorSummary(err));
     res.status(500).json({ error: 'No se pudieron consultar las solicitudes.' });
+  }
+});
+
+app.get('/api/invoice-requests/history', readRateLimit, async (req: Request, res: Response) => {
+  try {
+    const [doc, archive] = await Promise.all([
+      requestsDoc().get(),
+      requestsArchive().orderBy('doneAt', 'desc').limit(MAX_ARCHIVE_READ).get(),
+    ]);
+    res.json(queryDoneHistory(normalizeInvoiceRequests(doc.data()), archive.docs.map(d => d.data()), req.query));
+  } catch (err) {
+    logger.error('[InvoiceRequests] Error en GET history:', safeErrorSummary(err));
+    res.status(500).json({ error: 'No se pudo consultar el historial.' });
   }
 });
 
@@ -589,7 +630,7 @@ app.post('/api/invoice-requests', requireWriteAccess, sensitiveRateLimit, async 
           out.created.map(r => r.id),
           now,
         );
-        tx.set(requestsDoc(), nextState);
+        writeRequests(tx, current, nextState);
         return { kind: 'created' as const, state: nextState, created: out.created, skipped: out.skipped };
       }
       return { kind: 'created' as const, state: out.state, created: out.created, skipped: out.skipped };
@@ -679,7 +720,7 @@ app.post('/api/invoice-requests/:id/done', requireWriteAccess, mutationRateLimit
         validationError = err instanceof Error ? err.message : String(err);
         return null;
       }
-      if (updated !== current) tx.set(requestsDoc(), updated);
+      if (updated !== current) writeRequests(tx, current, updated);
       return updated;
     });
     if (validationError !== null) {

@@ -10,7 +10,7 @@ import {
   Settings,
   Tv,
   Wrench,
-  FileText,
+  FileText, Archive,
   X,
 } from 'lucide-react';
 import type { OdooSaleOrder } from '../../services/odoo';
@@ -32,7 +32,7 @@ interface PaletteItem {
   group: 'Órdenes' | 'Navegación' | 'Acciones';
   label: string;
   hint?: string;
-  icon: 'order' | 'company' | 'toolcrib' | 'requests' | 'config' | 'stats' | 'tv' | 'refresh' | 'export' | 'clear' | 'density' | 'shortcuts';
+  icon: 'order' | 'company' | 'toolcrib' | 'requests' | 'invoiced' | 'config' | 'stats' | 'tv' | 'refresh' | 'export' | 'clear' | 'density' | 'shortcuts';
   keywords: string;
   run: () => void;
 }
@@ -60,6 +60,7 @@ function renderIcon(kind: PaletteItem['icon']) {
     case 'company': return <LayoutGrid className={cls} aria-hidden="true" />;
     case 'toolcrib': return <Wrench className={cls} aria-hidden="true" />;
     case 'requests': return <FileText className={cls} aria-hidden="true" />;
+    case 'invoiced': return <Archive className={cls} aria-hidden="true" />;
     case 'config': return <Settings className={cls} aria-hidden="true" />;
     case 'stats': return <BarChart3 className={cls} aria-hidden="true" />;
     case 'tv': return <Tv className={cls} aria-hidden="true" />;
@@ -111,6 +112,7 @@ export default function CommandPalette({
       { id: 'nav-company', group: 'Navegación', label: 'Órdenes por compañía', hint: 'Admin', icon: 'company', keywords: 'ordenes compania tabla inicio', run: closeAnd(() => onSelectSection('company')) },
       { id: 'nav-toolcrib', group: 'Navegación', label: 'Tool Crib', hint: 'Planos y OT', icon: 'toolcrib', keywords: 'tool crib planos ot impresion', run: closeAnd(() => onSelectSection('toolcrib')) },
       { id: 'nav-requests', group: 'Navegación', label: 'Solicitudes de factura o remisión', hint: 'Admin', icon: 'requests', keywords: 'solicitudes factura remision', run: closeAnd(() => onSelectSection('requests')) },
+      { id: 'nav-invoiced', group: 'Navegación', label: 'Órdenes facturadas', hint: 'Admin', icon: 'invoiced', keywords: 'facturadas historial antiguas buscar', run: closeAnd(() => onSelectSection('invoiced')) },
       { id: 'nav-config', group: 'Navegación', label: 'Configuración de horarios', hint: 'Admin', icon: 'config', keywords: 'configuracion horarios acceso', run: closeAnd(() => onSelectSection('config')) },
       { id: 'nav-stats', group: 'Navegación', label: 'Estadísticas', hint: '/stats', icon: 'stats', keywords: 'estadisticas graficas reportes', run: closeAnd(() => onNavigateRoute('/stats')) },
       { id: 'nav-tv', group: 'Navegación', label: 'TV Dashboard en vivo', hint: '/', icon: 'tv', keywords: 'tv pantalla planta vivo', run: closeAnd(() => onNavigateRoute('/')) },
