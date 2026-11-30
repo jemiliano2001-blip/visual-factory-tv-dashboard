@@ -68,16 +68,19 @@ service cloud.firestore {
 
     // Modelo `partAliases/{aliasId}`:
     // pattern (1..300), partNumber (1..200), drawingId (<=200),
+    // customer (opcional, 1..120),
     // createdByUid (== auth.uid), createdAtUTC, updatedAtUTC.
     // Nota: savePartAlias usa setDoc(..., { merge: true }) enviando todos los campos.
     function isValidPartAlias() {
-      let allowed = ['pattern', 'partNumber', 'drawingId', 'createdByUid', 'createdAtUTC', 'updatedAtUTC'];
+      let allowed = ['pattern', 'partNumber', 'drawingId', 'customer', 'createdByUid', 'createdAtUTC', 'updatedAtUTC'];
+      let required = ['pattern', 'partNumber', 'drawingId', 'createdByUid', 'createdAtUTC', 'updatedAtUTC'];
       let data = request.resource.data;
       return data.keys().hasOnly(allowed)
-          && data.keys().hasAll(allowed)
+          && data.keys().hasAll(required)
           && isStringRange(data.pattern, 1, 300)
           && isStringRange(data.partNumber, 1, 200)
           && isStringMax(data.drawingId, 200)
+          && (!('customer' in data) || isStringRange(data.customer, 1, 120))
           && data.createdByUid is string
           && data.createdByUid == request.auth.uid
           && data.createdAtUTC is timestamp
@@ -108,6 +111,26 @@ service cloud.firestore {
       allow delete: if false; // el dedupe borra vía Admin SDK
     }
 
+    function isValidToolcribDrawingUpdate() {
+      let data = request.resource.data;
+      let affected = data.diff(resource.data).affectedKeys();
+      let maskFields = ['defaultMasks', 'masksUpdatedAtUTC', 'masksUpdatedByUid'];
+      return !affected.hasAny(['createdByUid'])
+          && (
+            !affected.hasAny(maskFields)
+            || (
+              'defaultMasks' in data
+              && data.defaultMasks is list
+              && data.defaultMasks.size() <= 20
+              && 'masksUpdatedAtUTC' in data
+              && data.masksUpdatedAtUTC is timestamp
+              && 'masksUpdatedByUid' in data
+              && data.masksUpdatedByUid is string
+              && data.masksUpdatedByUid == request.auth.uid
+            )
+          );
+    }
+
     match /toolcribDrawings/{drawingId} {
       allow read: if isSignedIn();
       // El uploader firma el documento con su propio uid.
@@ -115,9 +138,8 @@ service cloud.firestore {
                     && request.resource.data.createdByUid == request.auth.uid;
       // Un update nunca puede tocar la firma de procedencia (los planos
       // antiguos del bootstrap no traen el campo — diff() los tolera).
-      allow update: if isSignedIn()
-                    && !request.resource.data.diff(resource.data)
-                        .affectedKeys().hasAny(['createdByUid']);
+      // Si se editan máscaras por defecto, exige lista <= 20 y metadatos de autoría.
+      allow update: if isSignedIn() && isValidToolcribDrawingUpdate();
       allow delete: if false; // el dedupe borra vía Admin SDK
     }
 

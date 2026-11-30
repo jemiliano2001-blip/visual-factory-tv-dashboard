@@ -4,9 +4,10 @@
  * Cambio deliberado: si dos partes distintas empatan en el mejor puntaje, la
  * partida queda "ambigua" en vez de tomar la primera en silencio.
  */
-import { toolCribCustomerKey, type ToolCribLine } from './toolCrib';
+import type { PlanoOtMask } from './planoOt';
+import { TOOL_CRIB_CUSTOMERS, toolCribCustomerKey, type ToolCribLine } from './toolCrib';
 import { findCompanionDrawings, getMemberOrder } from './toolCribCompanions';
-import { canonicalPartNumber, type CompanionInfo, type ToolCribSet } from './toolCribSets';
+import { canonicalPartNumber, pickPreferredView, type CompanionInfo, type ToolCribSet } from './toolCribSets';
 
 export const MIN_BLUEPRINT_MATCH_SCORE = 80;
 
@@ -19,6 +20,7 @@ export interface DrawingView {
   revision: string;
   sourcePath: string;
   pdfUrl: string | null;
+  defaultMasks?: PlanoOtMask[];
 }
 
 export interface PartAlias {
@@ -26,12 +28,23 @@ export interface PartAlias {
   pattern: string;
   partNumber: string;
   drawingId: string;
+  customer?: string | null;
 }
 
 export type DrawingResolution =
-  | { kind: 'match'; view: DrawingView; via: 'alias' | 'exact' | 'fuzzy'; score: number; companions: CompanionInfo[] }
+  | {
+      kind: 'match';
+      view: DrawingView;
+      isoView: DrawingView | null;
+      isIsoOnly: boolean;
+      via: 'alias' | 'exact' | 'fuzzy';
+      score: number;
+      companions: CompanionInfo[];
+      aliasId?: string;
+      upgradedFromIsoAlias?: boolean;
+    }
   | { kind: 'ambiguous'; candidates: DrawingView[] }
-  | { kind: 'none' };
+  | { kind: 'none'; unlinkedAliasId?: string };
 
 interface Signals {
   identifiers: string[];
@@ -137,7 +150,43 @@ function scoreMatch(order: Signals, candidate: Signals): number {
 }
 
 export function isIsoDrawingView(view: DrawingView): boolean {
-  return view.partNumber.toLowerCase().includes('.iso') || view.sourcePath.toLowerCase().includes('.iso');
+  const part = view.partNumber.trim();
+  const file = view.sourcePath.trim().split(/[\\/]/).pop() ?? '';
+  return /\.iso$/i.test(part) || /\.iso(?:\.pdf)?$/i.test(file);
+}
+
+/** Extrae el cliente de un alias (campo explícito o prefijo `<CLIENTE>__` en el ID). */
+export function extractAliasCustomer(aliasId: string, explicitCustomer?: unknown): string | null {
+  if (typeof explicitCustomer === 'string' && explicitCustomer.trim()) {
+    return explicitCustomer.trim().toUpperCase();
+  }
+  const upperId = aliasId.toUpperCase();
+  for (const c of TOOL_CRIB_CUSTOMERS) {
+    if (upperId.startsWith(`${c}__`)) return c;
+  }
+  return null;
+}
+
+/** ID determinista de `partAliases`, acotado por cliente cuando se proporciona. */
+export function buildAliasDocId(pattern: string, customer?: string | null): string {
+  const slug = normalizeAliasKey(pattern).replace(/[^A-Z0-9]/g, '_');
+  const cust = customer?.trim().toUpperCase();
+  if (cust) return `${cust}__${slug}`.slice(0, 100);
+  return slug.slice(0, 100);
+}
+
+/** Localiza la vista isométrica hermana del mismo cliente y número de parte canónico. */
+export function findIsoSibling(view: DrawingView, sameCustomerViews: readonly DrawingView[]): DrawingView | null {
+  const key = canonicalPartNumber(view.partNumber);
+  const candidates = sameCustomerViews.filter(v => isIsoDrawingView(v) && canonicalPartNumber(v.partNumber) === key);
+  return pickPreferredView(candidates) ?? (isIsoDrawingView(view) ? view : null);
+}
+
+/** Localiza el plano acotado (CAD) hermano del mismo cliente y número de parte canónico. */
+export function findCadSibling(isoView: DrawingView, sameCustomerViews: readonly DrawingView[]): DrawingView | null {
+  const key = canonicalPartNumber(isoView.partNumber);
+  const candidates = sameCustomerViews.filter(v => !isIsoDrawingView(v) && canonicalPartNumber(v.partNumber) === key);
+  return pickPreferredView(candidates);
 }
 
 /** Una vista por parte: si hay varias revisiones activas, la de revisión mayor. */
@@ -161,13 +210,59 @@ export function resolveLineDrawing(
   const views = collapseByPart(library.filter(v => v.customer === customer));
 
   const keys = [line.partNumber ?? '', line.line.name].map(normalizeAliasKey).filter(Boolean);
-  const alias = aliases.find(a => keys.includes(normalizeAliasKey(a.pattern)));
-  const aliased = alias && views.find(v => v.drawingId === alias.drawingId);
-  if (aliased) {
-    return { kind: 'match', view: aliased, via: 'alias', score: 100, companions: findCompanionDrawings(aliased, views, sets) };
+  const matchingAliases = aliases.filter(a => keys.includes(normalizeAliasKey(a.pattern)));
+  const alias =
+    matchingAliases.find(a => Boolean(customer) && a.customer === customer)
+    ?? matchingAliases.find(a =>
+      !a.customer
+      && (!a.drawingId
+        || views.some(v => v.drawingId === a.drawingId)
+        || !library.some(v => v.drawingId === a.drawingId && v.customer !== customer)),
+    );
+
+  if (alias) {
+    const aliased = alias.drawingId ? views.find(v => v.drawingId === alias.drawingId) : undefined;
+    if (!aliased) {
+      // Alias vacío ("sin plano") o apuntando a un plano inactivo/borrado: no vuelve al automático.
+      return { kind: 'none', unlinkedAliasId: alias.id };
+    }
+    if (isIsoDrawingView(aliased)) {
+      const cadSibling = findCadSibling(aliased, views);
+      if (cadSibling && (cadSibling.pdfUrl || !aliased.pdfUrl)) {
+        return {
+          kind: 'match',
+          view: cadSibling,
+          isoView: aliased,
+          isIsoOnly: false,
+          via: 'alias',
+          score: 100,
+          companions: findCompanionDrawings(cadSibling, views, sets),
+          aliasId: alias.id,
+          upgradedFromIsoAlias: true,
+        };
+      }
+      return {
+        kind: 'match',
+        view: aliased,
+        isoView: aliased,
+        isIsoOnly: true,
+        via: 'alias',
+        score: 100,
+        companions: findCompanionDrawings(aliased, views, sets),
+        aliasId: alias.id,
+      };
+    }
+    return {
+      kind: 'match',
+      view: aliased,
+      isoView: findIsoSibling(aliased, views),
+      isIsoOnly: false,
+      via: 'alias',
+      score: 100,
+      companions: findCompanionDrawings(aliased, views, sets),
+      aliasId: alias.id,
+    };
   }
-  // Alias a un plano inactivo o borrado = "sin plano" (spec); no se vuelve al ligado automático.
-  if (alias) return { kind: 'none' };
 
   const order = lineSignals(line);
   const scored = views
@@ -175,9 +270,9 @@ export function resolveLineDrawing(
     .filter(s => s.score >= MIN_BLUEPRINT_MATCH_SCORE);
   if (scored.length === 0) return { kind: 'none' };
 
-  // ISO primero, como en Vision: si algún ISO pasa el umbral, compite solo entre ISO.
-  const iso = scored.filter(s => isIsoDrawingView(s.view));
-  const pool = iso.length > 0 ? iso : scored;
+  // CAD-first: el taller imprime el plano acotado; solo cae a .iso si no existe CAD.
+  const cad = scored.filter(s => !isIsoDrawingView(s.view));
+  const pool = cad.length > 0 ? cad : scored;
   const best = Math.max(...pool.map(s => s.score));
   const top = pool.filter(s => s.score === best);
   const via: 'exact' | 'fuzzy' = best >= 95 ? 'exact' : 'fuzzy';
@@ -197,9 +292,26 @@ export function resolveLineDrawing(
       || companionCanonicals.has(canonicalPartNumber(s.view.partNumber)),
     );
     if (allMembersOfSameSet) {
-      return { kind: 'match', view: primary, via, score: best, companions };
+      return {
+        kind: 'match',
+        view: primary,
+        isoView: findIsoSibling(primary, views),
+        isIsoOnly: isIsoDrawingView(primary),
+        via,
+        score: best,
+        companions,
+      };
     }
     return { kind: 'ambiguous', candidates: top.map(s => s.view).sort((a, b) => a.partNumber.localeCompare(b.partNumber)) };
   }
-  return { kind: 'match', view: top[0].view, via, score: best, companions: findCompanionDrawings(top[0].view, views, sets) };
+  const single = top[0].view;
+  return {
+    kind: 'match',
+    view: single,
+    isoView: findIsoSibling(single, views),
+    isIsoOnly: isIsoDrawingView(single),
+    via,
+    score: best,
+    companions: findCompanionDrawings(single, views, sets),
+  };
 }

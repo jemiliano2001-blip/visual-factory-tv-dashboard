@@ -5,7 +5,7 @@
 import type React from 'react';
 import { useMemo, useState } from 'react';
 import { format } from 'date-fns';
-import { Files, Printer, Wrench } from 'lucide-react';
+import { ArrowLeftRight, Files, Printer, Wrench } from 'lucide-react';
 import type { InvoiceRequest } from '../../../shared/invoiceRequests';
 import { OdooSaleOrder, getOrderStatus, parseOdooDate } from '../../services/odoo';
 import { collectToolCribLines, type ToolCribLine, type ToolCribLineStatus } from '../../services/toolCrib';
@@ -69,13 +69,13 @@ export default function ToolCribTab({
 
   const cell: PrintCellFn = (_l, i) => {
     const res = resolved?.[i];
-    const companions = res?.resolution.kind === 'match' ? res.resolution.companions : undefined;
-    const partNumber = res?.resolution.kind === 'match' ? res.resolution.view.partNumber : undefined;
+    const matchRes = res?.resolution.kind === 'match' ? res.resolution : null;
     return (
       <PrintCell
         state={res?.state ?? null}
-        companions={companions}
-        partNumber={partNumber}
+        companions={matchRes?.companions}
+        partNumber={matchRes?.view.partNumber}
+        isIsoOnly={matchRes?.isIsoOnly}
         error={lib.error?.message ?? null}
         onPrint={() => setAction({ kind: 'print', key: actionKey(lines[i]) })}
         onPick={() => setAction({ kind: 'pick', key: actionKey(lines[i]) })}
@@ -91,7 +91,7 @@ export default function ToolCribTab({
       <EmptyState
         icon={<Wrench className="size-10 text-muted-foreground" />}
         title="Sin órdenes de Tool Crib con los filtros actuales"
-        hint="Aquí aparecen las partidas de las órdenes de Suprajit por facturar."
+        hint="Aquí aparecen las partidas de las órdenes de Suprajit, Kohler y Fisher por facturar."
       />
     );
   }
@@ -115,13 +115,15 @@ export default function ToolCribTab({
       {active && action?.kind === 'print' && active.resolution.kind === 'match' && (
         <ToolCribPrintDialog
           line={active.line}
-          view={active.resolution.view}
-          companions={active.resolution.companions}
+          resolution={active.resolution}
+          library={lib.library ?? []}
           sets={lib.sets}
           state={active.state}
           open
           onClose={() => setAction(null)}
           onPrinted={() => { void lib.refetchPrinted(); }}
+          onChangeDrawing={() => setAction({ kind: 'pick', key: action.key })}
+          onLibraryChanged={async () => { await lib.refetchLibrary(); }}
         />
       )}
       {active && action?.kind === 'pick' && (
@@ -131,7 +133,7 @@ export default function ToolCribTab({
           library={lib.library ?? []}
           open
           onClose={() => setAction(null)}
-          onSaved={() => { void lib.refetchLibrary(); }}
+          onSaved={async () => { await Promise.all([lib.refetchLibrary(), lib.refetchPrinted()]); }}
         />
       )}
     </div>
@@ -156,6 +158,7 @@ function PrintCell({
   state,
   companions,
   partNumber,
+  isIsoOnly,
   error,
   onPrint,
   onPick,
@@ -163,6 +166,7 @@ function PrintCell({
   state: PrintState | null;
   companions?: readonly CompanionInfo[];
   partNumber?: string;
+  isIsoOnly?: boolean;
   error: string | null;
   onPrint: () => void;
   onPick: () => void;
@@ -177,8 +181,16 @@ function PrintCell({
       </div>
     );
   }
-  if (state.kind === 'no-pdf') return <span className="text-xs text-destructive">Plano sin PDF</span>;
+  if (state.kind === 'no-pdf') {
+    return (
+      <div className="flex flex-col items-start gap-1">
+        <span className="text-xs text-destructive">Plano sin PDF</span>
+        <Button size="sm" variant="secondary" onClick={onPick}>Elegir plano</Button>
+      </div>
+    );
+  }
   const isPair = companions && companions.length === 1 && companions[0].type === 'pair';
+  const isPrinted = state.kind === 'printed' || state.kind === 'printed-iso';
   return (
     <div className="flex flex-col items-start gap-1">
       {companions && companions.length > 0 && (
@@ -190,12 +202,31 @@ function PrintCell({
           {isPair ? 'Par · 2 planos' : `Juego · ${companions.length + 1} planos`}
         </span>
       )}
-      {state.kind === 'printed' && (
+      {isIsoOnly && (
+        <span className="rounded-md border border-warning/40 bg-warning/10 px-1.5 py-0.5 text-xs text-foreground">
+          Solo isométrica
+        </span>
+      )}
+      {isPrinted && (
         <span className="text-xs text-foreground">{formatPrintedLabel(state, auth.currentUser?.uid ?? null)}</span>
       )}
-      <Button size="sm" variant={state.kind === 'printed' ? 'ghost' : 'default'} onClick={onPrint}>
-        <Printer />{state.kind === 'printed' ? 'Reimprimir' : 'Imprimir'}
-      </Button>
+      <div className="flex flex-wrap items-center gap-1">
+        <Button size="sm" variant={state.kind === 'printed' ? 'ghost' : 'default'} onClick={onPrint}>
+          <Printer />
+          {state.kind === 'printed' ? 'Reimprimir' : state.kind === 'printed-iso' ? 'Imprimir plano' : 'Imprimir'}
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          onClick={onPick}
+          title="Cambiar o desligar plano"
+          aria-label="Cambiar plano"
+          className="px-2 text-muted-foreground hover:text-foreground"
+        >
+          <ArrowLeftRight className="size-3.5" />
+        </Button>
+      </div>
     </div>
   );
 }

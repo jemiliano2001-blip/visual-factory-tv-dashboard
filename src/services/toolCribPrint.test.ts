@@ -8,7 +8,16 @@ const view = (over: Partial<DrawingView> = {}): DrawingView => ({
   partId: 'p1', partNumber: 'AB-100', customer: 'SUPRAJIT', description: '', drawingId: 'd1',
   revision: 'A', sourcePath: '', pdfUrl: 'https://x/y.pdf', ...over,
 });
-const match = (v: DrawingView): DrawingResolution => ({ kind: 'match', view: v, via: 'exact', score: 95, companions: [] });
+const match = (v: DrawingView, extra: Partial<Extract<DrawingResolution, { kind: 'match' }>> = {}): DrawingResolution => ({
+  kind: 'match',
+  view: v,
+  isoView: null,
+  isIsoOnly: false,
+  via: 'exact',
+  score: 95,
+  companions: [],
+  ...extra,
+});
 const log = { id: 'l', drawingId: 'd1', partId: 'p1', copies: 2, orderRef: '2026/S01992', printedByUid: 'u1', printedAtUTC: '2026-11-20T12:00:00.000Z' };
 
 test('DEFAULT_COPIES es 2', () => assert.equal(DEFAULT_COPIES, 2));
@@ -43,4 +52,17 @@ test('formatPrintedLabel: fecha, "tú" y número de veces', () => {
   assert.equal(formatPrintedLabel(base, 'u1'), 'Impreso 21 nov · tú');
   assert.equal(formatPrintedLabel({ ...base, count: 3 }, 'u1'), 'Impreso 21 nov · tú (×3)');
   assert.equal(formatPrintedLabel({ ...base, at: null }, null), 'Impreso');
+});
+
+test('printStateForLine detecta impresión previa del hermano .iso como printed-iso', () => {
+  const cad = view({ partId: 'p-cad', partNumber: 'AB-100' });
+  const iso = view({ partId: 'p-iso', partNumber: 'AB-100.iso' });
+  const isoLog = { ...log, partId: 'p-iso' };
+  const s = printStateForLine(match(cad, { isoView: iso }), buildPrintedIndex([isoLog]), '2026/S01992');
+  assert.equal(s.kind, 'printed-iso');
+  if (s.kind === 'printed-iso') {
+    assert.ok(formatPrintedLabel(s, 'u1').startsWith('Impreso (vista isométrica)'));
+  }
+  const both = printStateForLine(match(cad, { isoView: iso }), buildPrintedIndex([isoLog, { ...log, partId: 'p-cad' }]), '2026/S01992');
+  assert.equal(both.kind, 'printed');
 });

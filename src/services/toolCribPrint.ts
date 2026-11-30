@@ -9,6 +9,7 @@ export const DEFAULT_COPIES = 2;
 
 export type PrintState =
   | { kind: 'printed'; at: string | null; byUid: string | null; count: number }
+  | { kind: 'printed-iso'; at: string | null; byUid: string | null; count: number }
   | { kind: 'ready' }
   | { kind: 'no-pdf' }
   | { kind: 'ambiguous' }
@@ -23,12 +24,21 @@ export function printStateForLine(
   if (resolution.kind === 'ambiguous') return { kind: 'ambiguous' };
   if (!resolution.view.pdfUrl) return { kind: 'no-pdf' };
   const info = printed.get(printedKey(orderRef, resolution.view.partId));
-  return info ? { kind: 'printed', at: info.printedAtUTC, byUid: info.printedByUid, count: info.count } : { kind: 'ready' };
+  if (info) return { kind: 'printed', at: info.printedAtUTC, byUid: info.printedByUid, count: info.count };
+  if (resolution.isoView && resolution.isoView.partId !== resolution.view.partId) {
+    const isoInfo = printed.get(printedKey(orderRef, resolution.isoView.partId));
+    if (isoInfo) return { kind: 'printed-iso', at: isoInfo.printedAtUTC, byUid: isoInfo.printedByUid, count: isoInfo.count };
+  }
+  return { kind: 'ready' };
 }
 
-export function formatPrintedLabel(state: Extract<PrintState, { kind: 'printed' }>, myUid: string | null): string {
+export function formatPrintedLabel(
+  state: Extract<PrintState, { kind: 'printed' | 'printed-iso' }>,
+  myUid: string | null,
+): string {
+  const prefix = state.kind === 'printed-iso' ? 'Impreso (vista isométrica)' : 'Impreso';
   const date = state.at ? ` ${format(new Date(state.at), 'd MMM', { locale: es }).replace('.', '')}` : '';
   const who = myUid && state.byUid === myUid ? ' · tú' : '';
   const times = state.count > 1 ? ` (×${state.count})` : '';
-  return `Impreso${date}${who}${times}`;
+  return `${prefix}${date}${who}${times}`;
 }

@@ -2,7 +2,15 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { OdooSaleOrder } from './odoo';
 import { collectToolCribLines, type ToolCribLine } from './toolCrib';
-import { normalizeAliasKey, resolveLineDrawing, type DrawingView, type PartAlias } from './toolCribMatching';
+import {
+  buildAliasDocId,
+  extractAliasCustomer,
+  isIsoDrawingView,
+  normalizeAliasKey,
+  resolveLineDrawing,
+  type DrawingView,
+  type PartAlias,
+} from './toolCribMatching';
 
 function lineOf(name: string): ToolCribLine {
   const order = {
@@ -64,11 +72,55 @@ test('parecido por descripción liga con puntaje >= 80', () => {
   assert.equal(otra.kind, 'none');
 });
 
-test('ISO gana sobre CAD cuando ambos pasan el umbral', () => {
+test('CAD gana sobre ISO cuando ambos pasan el umbral y adjunta isoView', () => {
   const lib = [view('ABC-123'), view('ABC-123.iso')];
   const r = resolveLineDrawing(lineOf('[ABC-123] Buje'), lib, []);
   assert.equal(r.kind, 'match');
-  if (r.kind === 'match') assert.equal(r.view.partNumber, 'ABC-123.iso');
+  if (r.kind === 'match') {
+    assert.equal(r.view.partNumber, 'ABC-123');
+    assert.equal(r.isoView?.partNumber, 'ABC-123.iso');
+    assert.equal(r.isIsoOnly, false);
+  }
+});
+
+test('si solo existe .iso, cae en fallback marcando isIsoOnly=true', () => {
+  const r = resolveLineDrawing(lineOf('[ABC-123] Buje'), [view('ABC-123.iso')], []);
+  assert.equal(r.kind, 'match');
+  if (r.kind === 'match') {
+    assert.equal(r.view.partNumber, 'ABC-123.iso');
+    assert.equal(r.isIsoOnly, true);
+  }
+});
+
+test('alias legado que apunta a .iso se auto-promueve a CAD hermano cuando existe', () => {
+  const alias: PartAlias = { id: 'a-iso', pattern: 'ABC-123', partNumber: 'ABC-123.iso', drawingId: 'd-iso' };
+  const lib = [
+    view('ABC-123.iso', { drawingId: 'd-iso' }),
+    view('ABC-123', { drawingId: 'd-cad' }),
+  ];
+  const r = resolveLineDrawing(lineOf('[ABC-123] Buje'), lib, [alias]);
+  assert.equal(r.kind, 'match');
+  if (r.kind === 'match') {
+    assert.equal(r.view.drawingId, 'd-cad');
+    assert.equal(r.isoView?.drawingId, 'd-iso');
+    assert.equal(r.upgradedFromIsoAlias, true);
+    assert.equal(r.aliasId, 'a-iso');
+  }
+});
+
+test('alias centinela con drawingId vacío fuerza sin plano y expone unlinkedAliasId', () => {
+  const alias: PartAlias = { id: 'SUPRAJIT__ABC_123', pattern: 'ABC-123', partNumber: 'SIN_PLANO', drawingId: '', customer: 'SUPRAJIT' };
+  const r = resolveLineDrawing(lineOf('[ABC-123] Buje'), [view('ABC-123')], [alias]);
+  assert.equal(r.kind, 'none');
+  if (r.kind === 'none') assert.equal(r.unlinkedAliasId, 'SUPRAJIT__ABC_123');
+});
+
+test('isIsoDrawingView ignora carpetas padre con .iso y buildAliasDocId aísla por cliente', () => {
+  assert.equal(isIsoDrawingView(view('ABC-123', { sourcePath: 'tool-crib/SUPRAJIT/iso9001/ABC-123.pdf' })), false);
+  assert.equal(isIsoDrawingView(view('ABC-123', { sourcePath: 'tool-crib/SUPRAJIT/ABC-123.iso.pdf' })), true);
+  const id = buildAliasDocId('ABC-123', 'KOHLER');
+  assert.equal(id, 'KOHLER__ABC_123');
+  assert.equal(extractAliasCustomer(id), 'KOHLER');
 });
 
 test('dos partes distintas con el mismo puntaje quedan ambiguas', () => {

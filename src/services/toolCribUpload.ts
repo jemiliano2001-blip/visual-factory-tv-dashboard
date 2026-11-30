@@ -75,7 +75,12 @@ export async function uploadDrawing(input: UploadInput): Promise<void> {
       createdByUid: uid,
     });
     await batch.commit();
-    await savePartAlias({ pattern: input.aliasPattern || partNumber, partNumber, drawingId: drawingRef.id });
+    await savePartAlias({
+      pattern: input.aliasPattern || partNumber,
+      partNumber,
+      drawingId: drawingRef.id,
+      customer: input.customer,
+    });
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
     throw new Error(

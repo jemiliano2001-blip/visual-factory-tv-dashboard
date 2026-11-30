@@ -4,11 +4,19 @@
  * `partAliases`). Las reglas ya existen en Vision: cualquier cuenta real lee/escribe.
  */
 import {
-  addDoc, collection, doc, getDocs, limit, query, serverTimestamp, setDoc, where, type Timestamp,
+  addDoc, collection, deleteDoc, doc, getDocs, limit, query, serverTimestamp, setDoc, updateDoc, where, type Timestamp,
 } from 'firebase/firestore';
 import { auth, db } from '../firebase';
-import { normalizeAliasKey, type DrawingView, type PartAlias } from './toolCribMatching';
+import { isValidPlanoOtMask, MAX_OT_MASKS, sanitizeSavedMasks, type PlanoOtMask } from './planoOt';
+import {
+  buildAliasDocId,
+  extractAliasCustomer,
+  normalizeAliasKey,
+  type DrawingView,
+  type PartAlias,
+} from './toolCribMatching';
 import type { PrintLog } from './toolCribPrintIndex';
+import type { PrintLogPayload } from './toolCribPrintRun';
 import { normalizeSet, type ToolCribSet } from './toolCribSets';
 import { TOOL_CRIB_CUSTOMERS } from './toolCrib';
 
@@ -34,6 +42,12 @@ export async function loadLibrary(): Promise<DrawingView[]> {
     getDocs(query(collection(db, PARTS), where('status', '==', 'active'), where('customer', 'in', [...TOOL_CRIB_CUSTOMERS]), limit(LIMIT))),
     getDocs(query(collection(db, DRAWINGS), where('isActive', '==', true), limit(LIMIT))),
   ]);
+  if (parts.size >= LIMIT || drawings.size >= LIMIT) {
+    console.warn('[toolcrib] loadLibrary alcanzó el límite de lectura; algunos planos podrían quedar fuera.', {
+      parts: parts.size,
+      drawings: drawings.size,
+    });
+  }
 
   const latest = new Map<string, { id: string; created: string; data: Record<string, unknown> }>();
   drawings.forEach(d => {
@@ -50,6 +64,7 @@ export async function loadLibrary(): Promise<DrawingView[]> {
     const d = latest.get(p.id);
     if (!d) return;
     const pdf = str(d.data.pdfUrl);
+    const defaultMasks = sanitizeSavedMasks(d.data.defaultMasks);
     views.push({
       partId: p.id,
       partNumber: str(p.data().partNumber),
@@ -59,6 +74,7 @@ export async function loadLibrary(): Promise<DrawingView[]> {
       revision: str(d.data.revision),
       sourcePath: str(d.data.sourcePath),
       pdfUrl: pdf || null,
+      ...(defaultMasks.length > 0 ? { defaultMasks } : {}),
     });
   });
   return views;
@@ -66,11 +82,22 @@ export async function loadLibrary(): Promise<DrawingView[]> {
 
 export async function loadAliases(): Promise<PartAlias[]> {
   const snap = await getDocs(query(collection(db, ALIASES), limit(LIMIT)));
+  if (snap.size >= LIMIT) {
+    console.warn('[toolcrib] loadAliases alcanzó el límite de lectura; algunos alias podrían quedar fuera.', {
+      aliases: snap.size,
+    });
+  }
   const out: PartAlias[] = [];
   snap.forEach(d => {
     const data = d.data();
     if (typeof data.pattern === 'string' && typeof data.partNumber === 'string' && typeof data.drawingId === 'string') {
-      out.push({ id: d.id, pattern: data.pattern, partNumber: data.partNumber, drawingId: data.drawingId });
+      out.push({
+        id: d.id,
+        pattern: data.pattern,
+        partNumber: data.partNumber,
+        drawingId: data.drawingId,
+        customer: extractAliasCustomer(d.id, data.customer),
+      });
     }
   });
   return out;
@@ -87,22 +114,54 @@ export async function loadSets(): Promise<ToolCribSet[]> {
   return sets;
 }
 
-/** Guarda "esta partida usa este plano". Los campos son exactamente los que exige la regla de Vision. */
-export async function savePartAlias(input: { pattern: string; partNumber: string; drawingId: string }): Promise<void> {
+/** Guarda "esta partida usa este plano" (o `drawingId: ""` para marcar sin plano). */
+export async function savePartAlias(input: {
+  pattern: string;
+  partNumber: string;
+  drawingId: string;
+  customer?: string | null;
+  allowEmptyDrawing?: boolean;
+}): Promise<void> {
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error('Inicia sesión para guardar el plano.');
   const pattern = normalizeAliasKey(input.pattern);
-  const partNumber = input.partNumber.trim().toUpperCase();
-  if (!pattern || !partNumber || !input.drawingId.trim()) throw new Error('Faltan datos para guardar el plano.');
-  const id = pattern.replace(/[^A-Z0-9]/g, '_').slice(0, 100);
+  const drawingId = input.drawingId.trim();
+  const partNumber = input.partNumber.trim().toUpperCase() || (input.allowEmptyDrawing ? 'SIN_PLANO' : '');
+  if (!pattern || !partNumber || (!drawingId && !input.allowEmptyDrawing)) {
+    throw new Error('Faltan datos para guardar el plano.');
+  }
+  const id = buildAliasDocId(pattern, input.customer);
+  // Se codifica el cliente en el ID y se mantienen los 6 campos base para no fallar si las reglas aún no se despliegan.
   await setDoc(doc(db, ALIASES, id), {
     pattern,
     partNumber,
-    drawingId: input.drawingId.trim(),
+    drawingId,
     createdByUid: uid,
     createdAtUTC: serverTimestamp(),
     updatedAtUTC: serverTimestamp(),
   }, { merge: true });
+}
+
+/** Elimina un alias manual de `partAliases`. */
+export async function deletePartAlias(aliasId: string): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error('Inicia sesión para quitar el vínculo.');
+  if (!aliasId.trim()) throw new Error('Falta el identificador del vínculo.');
+  await deleteDoc(doc(db, ALIASES, aliasId.trim()));
+}
+
+/** Guarda los recuadros de borrado predeterminados para esta revisión (`drawingId`). */
+export async function saveDrawingDefaultMasks(drawingId: string, masks: readonly PlanoOtMask[]): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error('Inicia sesión para guardar los recuadros.');
+  if (!drawingId.trim()) throw new Error('Falta el identificador del plano.');
+  if (masks.length > MAX_OT_MASKS) throw new Error(`Máximo ${MAX_OT_MASKS} recuadros por plano.`);
+  if (masks.some(m => !isValidPlanoOtMask(m))) throw new Error('Hay un recuadro de borrado inválido.');
+  await updateDoc(doc(db, DRAWINGS, drawingId.trim()), {
+    defaultMasks: masks.map(m => ({ x: m.x, y: m.y, width: m.width, height: m.height })),
+    masksUpdatedAtUTC: serverTimestamp(),
+    masksUpdatedByUid: uid,
+  });
 }
 
 /** Bitácora de las SO dadas, en lotes de 30 (límite de `in`); sin orderBy para no pedir índice. */
@@ -130,7 +189,7 @@ export async function loadPrintLogs(orderRefs: string[]): Promise<PrintLog[]> {
 }
 
 /** Escribe un log de impresión. Lanza si falla; el uid sale siempre de la sesión. */
-export async function recordPrintLog(input: { drawingId: string; partId: string; copies: number; orderRef: string }): Promise<void> {
+export async function recordPrintLog(input: PrintLogPayload): Promise<void> {
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error('Inicia sesión para registrar la impresión.');
   if (!Number.isInteger(input.copies) || input.copies < 1 || input.copies > 50) throw new Error('Copias inválidas.');
@@ -143,5 +202,10 @@ export async function recordPrintLog(input: { drawingId: string; partId: string;
     origin: PRINT_ORIGIN,
     printedByUid: uid,
     printedAtUTC: serverTimestamp(),
+    ...(input.drawingRevision ? { drawingRevision: input.drawingRevision } : {}),
+    ...(input.matchVia ? { matchVia: input.matchVia } : {}),
+    ...(input.mode ? { mode: input.mode } : {}),
+    ...(typeof input.isoEmbedded === 'boolean' ? { isoEmbedded: input.isoEmbedded } : {}),
+    ...(typeof input.masksCount === 'number' ? { masksCount: input.masksCount } : {}),
   });
 }

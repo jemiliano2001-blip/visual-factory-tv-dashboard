@@ -5,6 +5,9 @@ import {
   buildPrintPdf,
   cleanFilename,
   isValidPlanoOtMask,
+  MAX_OT_MASKS,
+  normalizePlanoOtMasks,
+  sanitizeSavedMasks,
   sanitizeWinAnsi,
   stampDetailLine,
   stampPlanoOt,
@@ -105,4 +108,41 @@ test('buildPrintPdf con par de planos (ficha + 2 copias de cada plano = 5 págin
     { pdfBytes, stamp: { ...stamp, mode: 'blueprint' }, copies: 2 },
   ]);
   assert.equal((await PDFDocument.load(bytes)).getPageCount(), 5);
+});
+
+test('stampPlanoOt soporta múltiples máscaras, respeta MAX_OT_MASKS y sanitizeSavedMasks', async () => {
+  const pdfBytes = await blankPdf();
+  const m1 = { x: 0.1, y: 0.1, width: 0.1, height: 0.05 };
+  const m2 = { x: 0.5, y: 0.5, width: 0.2, height: 0.1 };
+  const ok = await stampPlanoOt(pdfBytes, { ...stamp, masks: [m1, m2] });
+  assert.equal((await PDFDocument.load(ok)).getPageCount(), 1);
+
+  assert.deepEqual(normalizePlanoOtMasks({ masks: [m1], quantityMask: m2 }), [m1]);
+  assert.deepEqual(normalizePlanoOtMasks({ quantityMask: m2 }), [m2]);
+
+  const tooMany = Array.from({ length: MAX_OT_MASKS + 1 }, () => m1);
+  await assert.rejects(() => stampPlanoOt(pdfBytes, { ...stamp, masks: tooMany }), /Máximo/);
+
+  const sanitized = sanitizeSavedMasks([m1, { x: -1, y: 0, width: 0.1, height: 0.1 }, 'bad', ...tooMany]);
+  assert.equal(sanitized.length, MAX_OT_MASKS);
+});
+
+test('stampPlanoOt incrusta isoPdfBytes en ficha (normal y rotado 90°) y degrada si falla', async () => {
+  const { degrees } = await import('pdf-lib');
+  const cadBytes = await blankPdf();
+  const isoDoc = await PDFDocument.create();
+  const isoPage = isoDoc.addPage([400, 300]);
+  isoPage.drawText('ISO VIEW');
+  isoPage.setRotation(degrees(90));
+  const isoBytes = await isoDoc.save();
+
+  const withIso = await stampPlanoOt(cadBytes, { ...stamp, mode: 'board_ticket', isoPdfBytes: isoBytes });
+  assert.equal((await PDFDocument.load(withIso)).getPageCount(), 1);
+
+  const corruptIso = await stampPlanoOt(cadBytes, {
+    ...stamp,
+    mode: 'both',
+    isoPdfBytes: new Uint8Array([1, 2, 3, 4]),
+  });
+  assert.equal((await PDFDocument.load(corruptIso)).getPageCount(), 2);
 });
