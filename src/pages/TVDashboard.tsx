@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useRef, useCallback, useMemo, lazy, Suspense } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Navigate, useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { CompanyConfig } from '../types';
 import { subscribeToCompanyConfigs } from '../services/companyConfigs';
@@ -28,7 +28,6 @@ import { matchesTVStatus } from '../services/orderSignals';
 import { isAccessError } from '../services/orderLoadError';
 import { usePersistedState } from '../hooks/usePersistedState';
 import { useMobile } from '../hooks/useMobile';
-import MobileLookup from '../components/mobile/MobileLookup';
 import { buildTVPages, type TVPage } from '../utils/tvPagePacking';
 import { getCenteredLastRowStart } from '../utils/tvGridLayout';
 import { INITIAL_ROTATION_PAUSED, shouldAutoRotate } from '../services/rotationPolicy';
@@ -144,7 +143,7 @@ export default function TVDashboard() {
 
   const isMobile = useMobile();
   const holidayIntro = useHolidayIntro(holiday, holidayNow, holidayForced, !isMobile && holidayReady);
-  // En móvil `/` es la búsqueda rápida (MobileLookup): sin paginación ni auto-rotación
+  // En móvil `/` redirige al Admin: sin paginación ni auto-rotación mientras tanto
   const effectiveViewMode: ViewMode = isMobile ? 'desktop' : viewMode;
   const isTVMode = effectiveViewMode === 'tv';
 
@@ -472,35 +471,8 @@ export default function TVDashboard() {
   // RENDER
   // ─────────────────────────────────────────────────────────────────────────────
 
-  if (isMobile) {
-    // Las filas planas no tienen encabezado por compañía: el horario viaja al detalle.
-    const openOrder = (order: OdooSaleOrder) => setSelectedOrder({
-      ...order,
-      delivery_times: getEffectiveDeliverySchedule(order.partner_name, [order], companyConfigs) ?? order.delivery_times,
-    });
-    return (
-      <>
-        <MobileLookup
-          orders={odooOrders}
-          isLoading={isLoadingOdoo}
-          error={odooError}
-          lastUpdated={odooLastUpdated}
-          truncated={odooTruncated}
-          isRefreshing={isRefreshing}
-          onRefresh={loadOdooOrders}
-          query={textFilter}
-          onQuery={setTextFilter}
-          onOpen={openOrder}
-        />
-        {selectedOrder && (
-          <Suspense fallback={null}>
-            <OrderDetailsModal order={selectedOrder} isOpen onClose={() => setSelectedOrder(null)} />
-          </Suspense>
-        )}
-        <NetworkStatusIndicator compact />
-      </>
-    );
-  }
+  // En celular no hay tablero: la búsqueda y las acciones viven en el Admin.
+  if (isMobile) return <Navigate to="/admin" replace />;
 
   return (
     <div

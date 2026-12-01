@@ -6,7 +6,7 @@
 import { useMemo, useState } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import {
-  Archive, BarChart3, Building2, FileText, MoreHorizontal, Settings, Tv, Sun, Moon, Wrench,
+  Archive, BarChart3, Building2, FileText, MoreHorizontal, Settings, Sun, Moon, Wrench,
   type LucideIcon,
 } from 'lucide-react';
 import { parseAdminFilters, type AdminFilters } from '../../services/adminFilters';
@@ -171,7 +171,6 @@ export function AdminMobileNav() {
             {moreItem(adminSectionHref('invoiced', filters), 'Facturadas', Archive, { replace: true, active: section === 'invoiced' })}
             {moreItem(adminSectionHref('config', filters), 'Configuración', Settings, { replace: true, active: section === 'config' })}
             {moreItem('/stats', 'Estadísticas', BarChart3)}
-            {moreItem('/', 'TV en vivo', Tv)}
             <button
               type="button"
               onClick={toggleTheme}

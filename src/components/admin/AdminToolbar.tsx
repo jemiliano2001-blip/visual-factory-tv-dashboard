@@ -41,6 +41,10 @@ export interface AdminToolbarProps {
   unassignedCount: number;
   shownCount: number;
   showGroupToggle: boolean;
+  /** Celular: atajos bajo el buscador (reemplazan al botón "Mis órdenes"). */
+  mobileShortcuts?: React.ReactNode;
+  /** Celular: acción al final de la línea del conteo. */
+  mobileAction?: React.ReactNode;
   groupByClient: boolean;
   onToggleGroup: () => void;
   onExport: () => void;
@@ -319,7 +323,7 @@ export default function AdminToolbar(p: AdminToolbarProps) {
         )}
         {isMobile ? (
           <>
-            {myOrdersButton}
+            {!p.mobileShortcuts && myOrdersButton}
             <Button type="button" variant="secondary" className={CONTROL} onClick={() => setFiltersOpen(true)}>
               <Filter /> Filtros{drawerFilterCount > 0 ? ` (${drawerFilterCount})` : ''}
             </Button>
@@ -340,6 +344,8 @@ export default function AdminToolbar(p: AdminToolbarProps) {
           </>
         )}
       </div>
+
+      {isMobile && p.mobileShortcuts}
 
       <div className="flex flex-wrap items-center gap-2">
         <p className="text-sm text-muted-foreground">
@@ -368,6 +374,7 @@ export default function AdminToolbar(p: AdminToolbarProps) {
             Limpiar
           </Button>
         )}
+        {isMobile && p.mobileAction}
       </div>
 
       {isMobile && (

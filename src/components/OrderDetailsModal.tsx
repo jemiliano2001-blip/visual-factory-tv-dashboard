@@ -34,6 +34,7 @@ interface OrderDetailsModalProps {
   order: OdooSaleOrder | null;
   isOpen: boolean;
   onClose: () => void;
+  onAssign?: () => void;
 }
 
 const PRIORITY_COLORS: Record<string, string> = {
@@ -80,7 +81,7 @@ function HistoryList({ title, empty, items }: { title: string; empty: string; it
   );
 }
 
-export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({ order, isOpen, onClose }) => {
+export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({ order, isOpen, onClose, onAssign }) => {
   const isMobile = useMobile();
   const [requestOpen, setRequestOpen] = useState(false);
   // La TV pública entra con sesión anónima: el servidor la rechaza, así que no ofrece pedir.
@@ -157,7 +158,7 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({ order, isO
           <span className="truncate max-w-[160px] sm:max-w-full">{order.salesperson || '-'}</span>
         </div>
       </div>
-      {!invoiced && <OrderEngineerRow key={order.id} order={order} canEdit={canRequest} />}
+      {!invoiced && <OrderEngineerRow key={order.id} order={order} canEdit={canRequest} onAssign={onAssign} />}
       {order.delivery_times && (
         <div className="flex justify-between items-center gap-3 px-4 py-3 min-h-[48px]">
           <span className="text-xs font-medium text-muted-foreground">Horario cliente</span>

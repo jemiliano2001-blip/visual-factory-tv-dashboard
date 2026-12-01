@@ -10,7 +10,12 @@ import { Button } from './ui/button';
  * Fila "Ingeniero" del detalle de orden. Mismas reglas que el Admin: si la orden
  * ya es de otra persona se sigue, no se le quita.
  */
-export function OrderEngineerRow({ order, canEdit }: { order: OdooSaleOrder; canEdit: boolean }) {
+export function OrderEngineerRow({ order, canEdit, onAssign }: {
+  order: OdooSaleOrder;
+  canEdit: boolean;
+  /** Asignar a otra persona; el diálogo lo abre quien muestra el detalle. */
+  onAssign?: () => void;
+}) {
   const { team, setTeamData } = useOrderAssignments();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -41,15 +46,16 @@ export function OrderEngineerRow({ order, canEdit }: { order: OdooSaleOrder; can
     <div className="px-4 py-2 min-h-[48px]">
       <div className="flex min-h-11 items-center justify-between gap-3">
         <span className="text-xs font-medium text-muted-foreground">Ingeniero</span>
-        <div className="flex min-w-0 items-center gap-3">
-          <span className="truncate text-sm font-medium text-foreground">{ownerName ?? 'Sin asignar'}</span>
-          {canEdit && (
-            <Button type="button" variant="outline" size="lg" disabled={saving} onClick={apply}>
-              {saving ? 'Guardando…' : action.label}
-            </Button>
-          )}
-        </div>
+        <span className="truncate text-sm font-medium text-foreground">{ownerName ?? 'Sin asignar'}</span>
       </div>
+      {canEdit && (
+        <div className="flex justify-end gap-2 pb-1">
+          {onAssign && <Button type="button" variant="ghost" size="lg" onClick={onAssign}>Asignar a…</Button>}
+          <Button type="button" variant="outline" size="lg" disabled={saving} onClick={apply}>
+            {saving ? 'Guardando…' : action.label}
+          </Button>
+        </div>
+      )}
       {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
     </div>
   );

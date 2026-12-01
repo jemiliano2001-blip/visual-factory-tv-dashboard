@@ -20,7 +20,7 @@ export interface AdminSection {
 }
 
 export const ADMIN_SECTIONS: readonly AdminSection[] = [
-  { id: 'company', label: 'Por compañía', shortLabel: 'Compañía', group: 'orders', hasToolbar: true },
+  { id: 'company', label: 'Por compañía', shortLabel: 'Órdenes', group: 'orders', hasToolbar: true },
   { id: 'toolcrib', label: 'Tool Crib', shortLabel: 'Tool Crib', group: 'orders', hasToolbar: true },
   { id: 'requests', label: 'Solicitudes', shortLabel: 'Solicitudes', group: 'orders', hasToolbar: false },
   { id: 'invoiced', label: 'Facturadas', shortLabel: 'Facturadas', group: 'orders', hasToolbar: false },

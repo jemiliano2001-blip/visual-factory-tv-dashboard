@@ -203,13 +203,6 @@ export default function AppShellChrome() {
             </Link>
           );
         })}
-        <Link
-          to="/"
-          className="relative flex flex-1 flex-col items-center justify-center gap-1 py-2.5 min-h-[58px] text-success/80 transition-colors hover:text-success"
-        >
-          <Tv className="size-[22px]" />
-          <span className="text-[11px] font-medium">TV Live</span>
-        </Link>
         <button
           type="button"
           onClick={toggleTheme}

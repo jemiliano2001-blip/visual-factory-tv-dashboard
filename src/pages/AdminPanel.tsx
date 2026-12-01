@@ -9,7 +9,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import type { RowSelectionState, VisibilityState } from '@tanstack/react-table';
 import { useOdooOrders } from '../hooks/useOdooOrders';
 import { useOrderAssignments } from '../hooks/useOrderAssignments';
-import { getOrderStatus, type OdooSaleOrder } from '../services/odoo';
+import { getEffectiveDeliverySchedule, getOrderStatus, type OdooSaleOrder } from '../services/odoo';
 import { createOrderSearchMatcher } from '../services/orderSearch';
 import { extractOrderNoteMeta } from '../services/orderNoteParser';
 import {
@@ -40,6 +40,11 @@ import {
 import { auth } from '../firebase';
 import ToolCribTab from '../components/admin/ToolCribTab';
 import OrdersTable from '../components/admin/OrdersTable';
+import MobileOrderList from '../components/mobile/MobileOrderList';
+import MobileShortcuts from '../components/mobile/MobileShortcuts';
+import { matchesShortcut, shortcutCounts, type Shortcut } from '../services/mobileLookup';
+import { subscribeToCompanyConfigs } from '../services/companyConfigs';
+import type { CompanyConfig } from '../types';
 import AdminToolbar, { type TableDensity } from '../components/admin/AdminToolbar';
 import SelectionBar from '../components/admin/SelectionBar';
 import { AssignEngineerDialog, MyOrdersSubtabBar } from '../components/admin/AssignEngineerDialog';
@@ -122,7 +127,10 @@ export default function AdminPanel() {
   const updateFilters = (patch: Partial<AdminFilters>) =>
     setParams(serializeAdminFilters({ ...filters, ...patch }), { replace: true });
   const section = sectionFromFilters(filters);
-  useEffect(() => { setRowSelection({}); }, [section]);
+  // Solo celular: atajos de urgencia y modo de selección (las casillas no estorban hasta pedirlas).
+  const [shortcut, setShortcut] = useState<Exclude<Shortcut, 'mine'> | null>(null);
+  const [selecting, setSelecting] = useState(false);
+  useEffect(() => { setRowSelection({}); setShortcut(null); setSelecting(false); }, [section]);
 
   const restoredRef = useRef(false);
   useEffect(() => {
@@ -138,6 +146,11 @@ export default function AdminPanel() {
     saveFilters(filters);
   }, [filters, params, setParams]);
   const isMobile = useMobile();
+  const mobileList = isMobile && section === 'company';
+  const activeShortcut = mobileList ? shortcut : null;
+  // En celular el detalle usa el horario manual como respaldo del de Odoo.
+  const [companyConfigs, setCompanyConfigs] = useState<CompanyConfig[]>([]);
+  useEffect(() => (isMobile ? subscribeToCompanyConfigs(setCompanyConfigs) : undefined), [isMobile]);
   const [groupByClient, setGroupByClient] = useState(true);
   const [density, setDensity] = usePersistedState<TableDensity>('vftv:admin:density', 'comfortable');
   const [columnVisibility, setColumnVisibility] = usePersistedState<VisibilityState>('vftv:admin:cols', {});
@@ -427,10 +440,11 @@ export default function AdminPanel() {
     if (clientFilter) result = result.filter(o => o.partner_name === clientFilter);
     if (statusFilter !== 'all') result = result.filter(o => getOrderStatus(o).level === statusFilter);
     if (search.trim()) result = result.filter(createOrderSearchMatcher(search));
+    if (activeShortcut) result = result.filter(o => matchesShortcut(o, activeShortcut, isMine));
     return result;
   }, [
     orders, engineerFilter, isMyOrdersFilter, team, myEngineerId, effectiveMySubtab,
-    clientFilter, statusFilter, search, getEngineerId, getEngineerName,
+    clientFilter, statusFilter, search, getEngineerId, getEngineerName, activeShortcut, isMine,
   ]);
 
   // Solo lo que se ve en la tabla: una orden seleccionada y luego oculta por un filtro
@@ -444,9 +458,16 @@ export default function AdminPanel() {
 
   const dialogOrders = quickRequestOrder ? [quickRequestOrder] : selectedOrders;
   const isRequestDialogOpen = quickRequestOrder !== null || requestOpen;
-  const activeDetailOrder = detailOrder
+  const detailSource = detailOrder
     ? (orders.find(o => o.id === detailOrder.id) ?? detailOrder)
     : null;
+  const activeDetailOrder = detailSource && isMobile
+    ? {
+        ...detailSource,
+        delivery_times: getEffectiveDeliverySchedule(detailSource.partner_name, [detailSource], companyConfigs)
+          ?? detailSource.delivery_times,
+      }
+    : detailSource;
 
   const isAssignDialogOpen = assignDialogKeys !== null && assignDialogKeys.length > 0;
   const assignCurrentEngineerId = useMemo(() => {
@@ -457,7 +478,7 @@ export default function AdminPanel() {
 
   const hasToolbar = getSection(section).hasToolbar;
   const filterEmpty = hasToolbar && !isLoading && orders.length > 0
-    && filteredOrders.length === 0 && (hasActiveFilters(filters) || effectiveMySubtab !== SUBTAB_ALL);
+    && filteredOrders.length === 0 && (hasActiveFilters(filters) || effectiveMySubtab !== SUBTAB_ALL || activeShortcut !== null);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -604,13 +625,13 @@ export default function AdminPanel() {
 
   return (
       <div className="min-h-dvh bg-background font-sans text-foreground">
-        <div className={`mx-auto max-w-[1600px] p-5 lg:p-8 ${selectedCount > 0 ? 'pb-56 md:pb-28' : ''}`}>
+        <div className={`mx-auto max-w-[1600px] p-3 md:p-5 lg:p-8 ${selectedCount > 0 ? 'pb-56 md:pb-28' : ''}`}>
           <div className="order-report-no-print space-y-5">
             {/* Cabecera */}
             <div className="flex flex-wrap items-end justify-between gap-3">
               <div>
                 <h1 className="text-2xl font-semibold tracking-tight text-foreground">
-                  {getSection(section).label}
+                  {mobileList ? 'Órdenes' : getSection(section).label}
                 </h1>
                 {freshness && (
                   <p
@@ -685,7 +706,7 @@ export default function AdminPanel() {
 
             <div>
               {hasToolbar && (
-                <div className="mt-5">
+                <div className="mt-5 max-md:sticky max-md:top-0 max-md:z-20 max-md:-mx-3 max-md:bg-background max-md:px-3 max-md:py-2">
                   <AdminToolbar
                     filters={filters}
                     onChange={updateFilters}
@@ -694,7 +715,31 @@ export default function AdminPanel() {
                     totalCount={orders.length}
                     unassignedCount={engineerCounts.unassigned}
                     shownCount={filteredOrders.length}
-                    showGroupToggle={section === 'company'}
+                    showGroupToggle={section === 'company' && !isMobile}
+                    mobileShortcuts={mobileList ? (
+                      <MobileShortcuts
+                        counts={shortcutCounts(orders, o => isOrderInEngineerTray(team, myEngineerId, o))}
+                        active={{ overdue: shortcut === 'overdue', soon: shortcut === 'soon', mine: isMyOrdersFilter }}
+                        onToggle={id => {
+                          if (id !== 'mine') setShortcut(prev => (prev === id ? null : id));
+                          else if (myEngineerId) updateFilters({ engineer: isMyOrdersFilter ? '' : myEngineerId });
+                        }}
+                      />
+                    ) : undefined}
+                    mobileAction={mobileList ? (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        className="ml-auto min-h-11 px-3 text-sm font-semibold"
+                        aria-pressed={selecting}
+                        onClick={() => {
+                          if (selecting) setRowSelection({});
+                          setSelecting(!selecting);
+                        }}
+                      >
+                        {selecting ? 'Listo' : 'Seleccionar'}
+                      </Button>
+                    ) : undefined}
                     groupByClient={groupByClient}
                     onToggleGroup={() => setGroupByClient(g => !g)}
                     onExport={handleExport}
@@ -705,7 +750,7 @@ export default function AdminPanel() {
                     myOrdersCount={myTrayCount}
                     searchInputRef={searchInputRef}
                     density={density}
-                    onToggleDensity={() => {
+                    onToggleDensity={mobileList ? undefined : () => {
                       const next = density === 'comfortable' ? 'compact' : 'comfortable';
                       setDensity(next);
                       if (account.loaded) account.update({ appearance: { ...account.settings.appearance, density: next } }).catch(() => undefined);
@@ -747,6 +792,7 @@ export default function AdminPanel() {
                     className={BIG_BUTTON}
                     onClick={() => {
                       setMySubtab(SUBTAB_ALL);
+                      setShortcut(null);
                       updateFilters({ search: '', client: '', engineer: '', status: 'all' });
                     }}
                   >
@@ -770,6 +816,16 @@ export default function AdminPanel() {
                       setContextMenu({ x: e.clientX, y: e.clientY, order });
                     }}
                     density={density}
+                  />
+                ) : isMobile ? (
+                  <MobileOrderList
+                    orders={filteredOrders}
+                    getEngineerName={getEngineerName}
+                    pendingByOrder={pendingByOrder}
+                    selecting={selecting}
+                    selection={rowSelection}
+                    onToggle={o => setRowSelection(prev => ({ ...prev, [o.id]: !prev[o.id] }))}
+                    onOpen={setDetailOrder}
                   />
                 ) : (
                   <OrdersTable
@@ -863,6 +919,11 @@ export default function AdminPanel() {
               order={activeDetailOrder}
               isOpen
               onClose={() => setDetailOrder(null)}
+              onAssign={isMobile && me ? () => {
+                // Se cierra el detalle para no apilar el diálogo sobre el drawer.
+                setDetailOrder(null);
+                setAssignDialogKeys([activeDetailOrder.name]);
+              } : undefined}
             />
           </Suspense>
         )}
