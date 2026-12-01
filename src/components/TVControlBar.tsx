@@ -3,9 +3,6 @@
  * a su zona (arriba-centro) y se oculta apenas se aleja — en la tele de pared,
  * sin mouse, nunca aparece. Deja a los ingenieros filtrar al instante por
  * cliente / estado / texto y pausar la rotación.
- *
- * En móvil: siempre visible, layout compacto full-width con búsqueda inline
- * y selector de cliente expandible.
  */
 import React, { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
@@ -17,12 +14,6 @@ import {
 } from './ui/select';
 import { useProximityVisible } from '../hooks/useProximityVisible';
 import { getSmartCompanyName } from '../utils/customerNames';
-import {
-  Drawer,
-  DrawerContent,
-  DrawerHeader,
-  DrawerTitle,
-} from './ui/drawer';
 
 const ALL_CLIENTS = '__all__';
 
@@ -38,7 +29,6 @@ const STATUS_OPTIONS: ReadonlyArray<{ value: StatusFilter; label: string }> = [
 
 interface TVControlBarProps {
   isTVMode: boolean;
-  isMobile?: boolean;
   clients: string[];
   clientFilter: string | null;
   onClient: (client: string | null) => void;
@@ -52,19 +42,17 @@ interface TVControlBarProps {
 }
 
 const TVControlBar: React.FC<TVControlBarProps> = ({
-  isTVMode, isMobile = false, clients, clientFilter, onClient, statusFilter, onStatus, textFilter, onText, isPaused, onTogglePause, onClear,
+  isTVMode, clients, clientFilter, onClient, statusFilter, onStatus, textFilter, onText, isPaused, onTogglePause, onClear,
 }) => {
   const [anchorRef, near] = useProximityVisible<HTMLDivElement>(100, 250, 4000);
   const [hovering, setHovering] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [filterDrawerOpen, setFilterDrawerOpen] = useState(false);
 
   const [dismissed, setDismissed] = useState(false);
 
   // La pausa solo existe en modo TV (en escritorio no hay rotación que pausar).
   const hasFilters = Boolean(clientFilter || textFilter || (isTVMode && isPaused) || statusFilter !== 'all');
 
-  // Los hooks van antes del return de móvil: su orden no puede cambiar entre renders.
   // Visible mientras el cursor esté cerca, encima de la barra o con un menú
   // abierto. El foco NO la fija: antes, tras usar el buscador o "Pausar" la barra
   // se quedaba pegada hasta hacer clic en otra parte.
@@ -81,108 +69,6 @@ const TVControlBar: React.FC<TVControlBarProps> = ({
     if (active instanceof HTMLElement && anchorRef.current?.contains(active)) active.blur();
   }, [isTVMode, visible, anchorRef]);
 
-
-  // ── Móvil: barra de búsqueda compacta siempre visible ─────────────────────────
-  if (isMobile) {
-    return (
-      <div className="mb-3">
-        <div className="glass-panel rounded-2xl px-3 py-2.5 shadow-overlay">
-          <div className="flex items-center gap-2">
-            {/* Search input — always visible */}
-            <div className="relative flex-1">
-              <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
-              <Input
-                aria-label="Buscar SO, PO, OT, ingeniero, producto o cliente"
-                value={textFilter}
-                onChange={(e) => onText(e.target.value)}
-                placeholder="SO, PO, OT o ingeniero…"
-                className="h-11 pl-9 bg-transparent border-border focus-visible:border-primary/40 focus-visible:ring-0 focus-visible:ring-offset-0"
-              />
-            </div>
-
-            {/* Filter button — opens Drawer */}
-            <button
-              type="button"
-              onClick={() => setFilterDrawerOpen(true)}
-              title="Filtros"
-              aria-label="Filtros"
-              className={`relative h-11 w-11 shrink-0 flex items-center justify-center rounded-xl border transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
-                clientFilter || statusFilter !== 'all'
-                  ? 'bg-primary/20 border-primary/50 text-primary'
-                  : 'border-input text-muted-foreground hover:border-white/20 hover:text-foreground'
-              }`}
-            >
-              <SlidersHorizontal className="size-4" />
-              {(clientFilter || statusFilter !== 'all') && (
-                <span className="absolute -right-1 -top-1 size-2 rounded-full bg-primary ring-2 ring-background" />
-              )}
-            </button>
-
-            {/* Clear button */}
-            {hasFilters && (
-              <button
-                type="button"
-                onClick={onClear}
-                title="Limpiar filtros"
-                aria-label="Limpiar filtros"
-                className="h-11 w-11 shrink-0 flex items-center justify-center rounded-xl border border-input text-muted-foreground transition-colors hover:border-red-500/40 hover:text-red-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-              >
-                <X className="size-4" />
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Client filter Drawer */}
-        <Drawer open={filterDrawerOpen} onOpenChange={setFilterDrawerOpen}>
-          <DrawerContent className="bg-popover/95 border-border">
-            <DrawerHeader className="pb-2">
-              <DrawerTitle className="text-sm font-bold uppercase tracking-wider text-secondary-foreground">
-                Filtros
-              </DrawerTitle>
-            </DrawerHeader>
-            <div className="px-4 pb-8 space-y-1 overflow-y-auto no-scrollbar max-h-[60dvh]">
-              <p className="px-1 pt-1 text-xs font-bold uppercase tracking-wider text-muted-foreground">Estado</p>
-              <div className="flex flex-wrap gap-2 pb-3">
-                {STATUS_OPTIONS.map(({ value, label }) => (
-                  <button
-                    key={value}
-                    type="button"
-                    onClick={() => onStatus(value)}
-                    className={`min-h-[44px] px-4 rounded-xl text-sm font-medium border transition-colors ${
-                      statusFilter === value
-                        ? 'bg-primary/15 text-primary border-primary/30'
-                        : 'border-input text-secondary-foreground hover:bg-white/5'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-              <p className="px-1 text-xs font-bold uppercase tracking-wider text-muted-foreground">Cliente</p>
-              {[null, ...clients].map((c) => (
-                <button
-                  key={c ?? '__all__'}
-                  type="button"
-                  onClick={() => {
-                    onClient(c);
-                    setFilterDrawerOpen(false);
-                  }}
-                  className={`w-full min-h-[44px] px-4 py-3 rounded-xl text-left text-sm font-medium transition-colors ${
-                    (clientFilter ?? null) === c
-                      ? 'bg-primary/15 text-primary border border-primary/30'
-                      : 'text-secondary-foreground hover:bg-white/5'
-                  }`}
-                >
-                  {c ? getSmartCompanyName(c, 'header') : 'Todas las empresas'}
-                </button>
-              ))}
-            </div>
-          </DrawerContent>
-        </Drawer>
-      </div>
-    );
-  }
 
   // ── Escritorio / TV: barra flotante por proximidad ─────────────────────────────
   const handleDismiss = () => {

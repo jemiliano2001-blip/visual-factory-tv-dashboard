@@ -27,6 +27,7 @@ import {
   DrawerClose,
 } from './ui/drawer';
 import CompanyBadge from './CompanyBadge';
+import { OrderEngineerRow } from './OrderEngineerRow';
 import { getSmartCompanyName } from '../utils/customerNames';
 
 interface OrderDetailsModalProps {
@@ -156,6 +157,7 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({ order, isO
           <span className="truncate max-w-[160px] sm:max-w-full">{order.salesperson || '-'}</span>
         </div>
       </div>
+      {!invoiced && <OrderEngineerRow key={order.id} order={order} canEdit={canRequest} />}
       {order.delivery_times && (
         <div className="flex justify-between items-center gap-3 px-4 py-3 min-h-[48px]">
           <span className="text-xs font-medium text-muted-foreground">Horario cliente</span>
@@ -191,13 +193,15 @@ export const OrderDetailsModal: React.FC<OrderDetailsModalProps> = ({ order, isO
     </div>
   );
 
-  const history = invoiced && (
-    <div className="mb-6 grid gap-4 sm:grid-cols-2">
-      <HistoryList
-        title="Facturas"
-        empty={order.invoices ? 'Sin facturas ligadas' : 'Odoo no devolvió las facturas'}
-        items={(order.invoices ?? []).map(i => ({ name: i.name, detail: INVOICE_STATES[i.state] ?? i.state, date: i.date }))}
-      />
+  const history = (
+    <div className={`mb-6 grid gap-4 ${invoiced ? 'sm:grid-cols-2' : ''}`}>
+      {invoiced && (
+        <HistoryList
+          title="Facturas"
+          empty={order.invoices ? 'Sin facturas ligadas' : 'Odoo no devolvió las facturas'}
+          items={(order.invoices ?? []).map(i => ({ name: i.name, detail: INVOICE_STATES[i.state] ?? i.state, date: i.date }))}
+        />
+      )}
       <HistoryList
         title="Remisiones"
         empty="Sin remisiones ligadas"

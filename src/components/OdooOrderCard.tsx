@@ -19,7 +19,6 @@ interface OdooOrderCardProps {
   order: OdooSaleOrder;
   isWide: boolean;
   isDense?: boolean;
-  isMobile?: boolean;
   hidePartner?: boolean;
   screenTier?: ScreenTier;
   viewMode: ViewMode;
@@ -65,7 +64,6 @@ const OdooOrderCardContent: React.FC<OdooOrderCardProps> = ({
   order,
   isWide,
   isDense = false,
-  isMobile = false,
   hidePartner = false,
   screenTier,
   viewMode,
@@ -80,7 +78,7 @@ const OdooOrderCardContent: React.FC<OdooOrderCardProps> = ({
   const urgencyBadge = getUrgencyBadge(isOverdue, priority, presentation.pulse);
   // Modo TV: la letra y cuántas partidas caben salen del tamaño real de la tarjeta.
   const { ref: cardRef, width: cardWidth, height: cardHeight } = useElementSize<HTMLButtonElement>();
-  const fit = viewMode === 'tv' && !isMobile
+  const fit = viewMode === 'tv'
     ? getCardFit({
         width: cardWidth,
         height: cardHeight,
@@ -111,23 +109,17 @@ const OdooOrderCardContent: React.FC<OdooOrderCardProps> = ({
   const statusLabel = presentation.timingLabel;
   const invoiceLabel = order.invoice_status === 'partially_invoiced' ? 'Factura parcial' : 'Por facturar';
   const StatusIcon = presentation.tone === 'delivered' ? CheckCircle2 : Clock;
-  const cardSize = fc ? fc.pad : isMobile
-    ? 'min-h-[88px] p-3 pl-5'
-    : effectiveIsDense
+  const cardSize = fc ? fc.pad : effectiveIsDense
       ? 'min-h-0 p-2.5 lg:p-3'
       : isLarge
         ? 'p-7 xl:p-8'
         : 'p-4 lg:p-5';
-  const headingSize = fc ? fc.heading : isMobile
-    ? 'text-base'
-    : effectiveIsDense
+  const headingSize = fc ? fc.heading : effectiveIsDense
       ? 'text-xs lg:text-sm'
       : isLarge
         ? 'text-3xl xl:text-4xl'
         : 'text-xl lg:text-2xl';
-  const percentageSize = fc ? fc.pct : isMobile
-    ? 'text-lg'
-    : effectiveIsDense
+  const percentageSize = fc ? fc.pct : effectiveIsDense
       ? 'text-sm lg:text-base'
       : isLarge
         ? 'text-4xl xl:text-5xl'
@@ -136,9 +128,7 @@ const OdooOrderCardContent: React.FC<OdooOrderCardProps> = ({
   // las lista todas.
   const maxVisibleLines = fit ? fit.maxVisibleLines : viewMode === 'desktop'
     ? order.lines.length
-    : isMobile
-      ? 1
-      : effectiveIsDense
+    : effectiveIsDense
         ? 2
         : isLarge
           ? 6
@@ -147,8 +137,8 @@ const OdooOrderCardContent: React.FC<OdooOrderCardProps> = ({
   const hiddenLineCount = Math.max(0, order.lines.length - visibleLines.length);
   const lineClamp = fit?.lineClamp ?? 1;
   const moreInline = !!fit?.moreInline && hiddenLineCount > 0;
-  const showCommitment = fit ? fit.showCommitment : !effectiveIsDense && !isMobile;
-  const showDeliveries = fit ? fit.showDeliveries : !effectiveIsDense && !isMobile;
+  const showCommitment = fit ? fit.showCommitment : !effectiveIsDense;
+  const showDeliveries = fit ? fit.showDeliveries : !effectiveIsDense;
   const iconSize = pick('icon', effectiveIsDense ? 'h-3.5 w-3.5' : isLarge ? 'h-5 w-5' : 'h-4 w-4');
   const smallText = pick('small', effectiveIsDense ? 'text-[10px]' : isLarge ? 'text-sm' : 'text-[11px]');
   const cardLabel = `${order.name}${order.customer_reference ? `, PO ${order.customer_reference}` : ''}, ${order.partner_name}, ${progress}% de avance por partidas, ${statusLabel}, ${invoiceLabel}`;
@@ -165,13 +155,11 @@ const OdooOrderCardContent: React.FC<OdooOrderCardProps> = ({
       onClick={onClick}
       onContextMenu={onContextMenu}
       aria-label={cardLabel}
-      className={`group flex w-full flex-col rounded-2xl border text-left relative overflow-hidden h-full ${isMobile ? 'bg-card' : 'bg-black/60'} ${cardSize} ${presentation.borderClass} ${onClick ? 'cursor-pointer active:scale-[0.98]' : 'cursor-default'} focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-primary/80 focus-visible:ring-offset-2 focus-visible:ring-offset-background`}
+      className={`group flex w-full flex-col rounded-2xl border text-left relative overflow-hidden h-full bg-black/60 ${cardSize} ${presentation.borderClass} ${onClick ? 'cursor-pointer active:scale-[0.98]' : 'cursor-default'} focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-primary/80 focus-visible:ring-offset-2 focus-visible:ring-offset-background`}
     >
       <span className={`absolute left-0 top-0 bottom-0 ${effectiveIsDense ? 'w-1' : 'w-1.5'} ${presentation.accentClass}`} aria-hidden="true" />
-      {/* Brillo especular del cristal: sobre la aurora, no en móvil (tarjeta sólida) */}
-      {!isMobile && (
-        <span className="pointer-events-none absolute inset-x-0 top-0 h-px bg-linear-to-r from-transparent via-white/20 to-transparent" aria-hidden="true" />
-      )}
+      {/* Brillo especular del cristal sobre la aurora */}
+      <span className="pointer-events-none absolute inset-x-0 top-0 h-px bg-linear-to-r from-transparent via-white/20 to-transparent" aria-hidden="true" />
 
       <div className="relative z-10 flex items-start justify-between gap-2">
         <div className="min-w-0">
@@ -195,7 +183,7 @@ const OdooOrderCardContent: React.FC<OdooOrderCardProps> = ({
         {urgencyBadge && (
           <Badge
             variant={urgencyBadge.variant}
-            size={isLarge ? 'lg' : effectiveIsDense || isMobile ? 'sm' : 'md'}
+            size={isLarge ? 'lg' : effectiveIsDense ? 'sm' : 'md'}
             className={`shrink-0 font-mono-data uppercase tracking-wider ${urgencyBadge.pulse ? 'animate-pulse' : ''}`}
           >
             <AlertTriangle className={isLarge ? 'h-4 w-4' : effectiveIsDense ? 'h-2.5 w-2.5' : 'h-3 w-3'} aria-hidden="true" />
@@ -203,7 +191,7 @@ const OdooOrderCardContent: React.FC<OdooOrderCardProps> = ({
           </Badge>
         )}
         {!urgencyBadge && (progress === 100 || order.invoice_status === 'partially_invoiced') && (
-          <Badge variant="info" size={isLarge ? 'lg' : effectiveIsDense || isMobile ? 'sm' : 'md'} className="shrink-0 font-mono-data uppercase tracking-wider">
+          <Badge variant="info" size={isLarge ? 'lg' : effectiveIsDense ? 'sm' : 'md'} className="shrink-0 font-mono-data uppercase tracking-wider">
             {invoiceLabel}
           </Badge>
         )}
@@ -217,7 +205,7 @@ const OdooOrderCardContent: React.FC<OdooOrderCardProps> = ({
               <Package className={`${iconSize} shrink-0 text-zinc-500`} aria-hidden="true" />
               <SmartText
                 text={order.main_product}
-                maxLines={fit ? lineClamp : isMobile || effectiveIsDense ? 1 : 2}
+                maxLines={fit ? lineClamp : effectiveIsDense ? 1 : 2}
                 className={`flex-1 min-w-0 ${pick('line', effectiveIsDense ? 'text-xs leading-tight' : isLarge ? 'text-lg' : 'text-sm')} font-semibold ${fit ? 'leading-tight' : ''} text-zinc-100`}
                 defaultLevel={fit && lineClamp >= 2 ? 0 : 2}
               />

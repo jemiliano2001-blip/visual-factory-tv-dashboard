@@ -28,6 +28,7 @@ import { matchesTVStatus } from '../services/orderSignals';
 import { isAccessError } from '../services/orderLoadError';
 import { usePersistedState } from '../hooks/usePersistedState';
 import { useMobile } from '../hooks/useMobile';
+import MobileLookup from '../components/mobile/MobileLookup';
 import { buildTVPages, type TVPage } from '../utils/tvPagePacking';
 import { getCenteredLastRowStart } from '../utils/tvGridLayout';
 import { INITIAL_ROTATION_PAUSED, shouldAutoRotate } from '../services/rotationPolicy';
@@ -143,7 +144,7 @@ export default function TVDashboard() {
 
   const isMobile = useMobile();
   const holidayIntro = useHolidayIntro(holiday, holidayNow, holidayForced, !isMobile && holidayReady);
-  // En móvil siempre modo escritorio: sin paginación ni auto-rotación
+  // En móvil `/` es la búsqueda rápida (MobileLookup): sin paginación ni auto-rotación
   const effectiveViewMode: ViewMode = isMobile ? 'desktop' : viewMode;
   const isTVMode = effectiveViewMode === 'tv';
 
@@ -257,7 +258,7 @@ export default function TVDashboard() {
     });
     observer.observe(containerRef.current);
     return () => observer.disconnect();
-  }, [isTVMode]);
+  }, [isTVMode, isMobile]);
 
   // ── Paginación ───────────────────────────────────────────────────────────────
   const uniqueClients = useMemo(
@@ -362,11 +363,10 @@ export default function TVDashboard() {
 
   const handleCardContextMenu = useCallback(
     (e: React.MouseEvent<HTMLButtonElement>, order: OdooSaleOrder) => {
-      if (isMobile) return;
       e.preventDefault();
       setContextMenu({ x: e.clientX, y: e.clientY, order });
     },
-    [isMobile],
+    [],
   );
 
   const copyFromMenu = useCallback(async (text: string, label: string) => {
@@ -472,20 +472,48 @@ export default function TVDashboard() {
   // RENDER
   // ─────────────────────────────────────────────────────────────────────────────
 
+  if (isMobile) {
+    // Las filas planas no tienen encabezado por compañía: el horario viaja al detalle.
+    const openOrder = (order: OdooSaleOrder) => setSelectedOrder({
+      ...order,
+      delivery_times: getEffectiveDeliverySchedule(order.partner_name, [order], companyConfigs) ?? order.delivery_times,
+    });
+    return (
+      <>
+        <MobileLookup
+          orders={odooOrders}
+          isLoading={isLoadingOdoo}
+          error={odooError}
+          lastUpdated={odooLastUpdated}
+          truncated={odooTruncated}
+          isRefreshing={isRefreshing}
+          onRefresh={loadOdooOrders}
+          query={textFilter}
+          onQuery={setTextFilter}
+          onOpen={openOrder}
+        />
+        {selectedOrder && (
+          <Suspense fallback={null}>
+            <OrderDetailsModal order={selectedOrder} isOpen onClose={() => setSelectedOrder(null)} />
+          </Suspense>
+        )}
+        <NetworkStatusIndicator compact />
+      </>
+    );
+  }
+
   return (
     <div
       ref={mainViewportRef}
       className={`bg-background text-foreground px-4 lg:px-6 font-sans transition-all duration-700 relative custom-scrollbar ${
         isTVMode ? 'tv-viewport' : 'desktop-viewport'
       } ${isFullscreen ? 'w-full h-full' : ''}`}
-      // Fuera de móvil el fondo es negro OLED puro: footer y anillos de foco lo heredan del token.
-      style={isMobile ? undefined : ({ '--color-background': '#000000' } as React.CSSProperties)}
+      // Fondo negro OLED puro: footer y anillos de foco lo heredan del token.
+      style={{ '--color-background': '#000000' } as React.CSSProperties}
     >
-      {/* Fondo aurora (no en móvil). En modo reactivo se acelera y mete carmesí si más
+      {/* Fondo aurora. En modo reactivo se acelera y mete carmesí si más
           de la mitad de lo visible está vencido. El modo se alterna desde el header. */}
-      {!isMobile && (
-        <GeminiOledBackground mode={auroraMode} urgent={isAuroraUrgent(auroraMode, ambientOverdueShare)} holiday={holiday} />
-      )}
+      <GeminiOledBackground mode={auroraMode} urgent={isAuroraUrgent(auroraMode, ambientOverdueShare)} holiday={holiday} />
 
       {/* ── Header ─────────────────────────────────────────────────────────────── */}
       <DashboardHeader
@@ -512,7 +540,7 @@ export default function TVDashboard() {
         onViewModeChange={setViewMode}
         auroraMode={auroraMode}
         onCycleAurora={() => setAuroraMode(nextAuroraMode(auroraMode))}
-        holiday={isMobile ? null : holiday}
+        holiday={holiday}
         holidayDate={holidayNow}
         isFullscreen={isFullscreen}
         onToggleFullscreen={toggleFullscreen}
@@ -535,7 +563,6 @@ export default function TVDashboard() {
         {odooOrders.length > 0 && (
           <TVControlBar
             isTVMode={isTVMode}
-            isMobile={isMobile}
             clients={uniqueClients}
             clientFilter={clientFilter}
             onClient={setClientFilter}
@@ -653,7 +680,7 @@ export default function TVDashboard() {
           </div>
         ) : !isTVMode && pages.length > 0 ? (
           /* ── Modo Desktop: todas las órdenes con scroll, agrupadas ── */
-          <div className={`flex flex-col ${isMobile ? 'gap-4' : 'gap-8'}`}>
+          <div className="flex flex-col gap-8">
             {pages.map((page, pageIdx) => {
               if (page.type !== 'company') return null;
               const pageData = page;
@@ -684,10 +711,10 @@ export default function TVDashboard() {
 
                 {/* Orders grid */}
                 <div
-                  className={`grid ${isMobile ? 'gap-3' : 'gap-4 lg:gap-6'}`}
+                  className="grid gap-4 lg:gap-6"
                   style={{
                     gridTemplateColumns: `repeat(${Math.min(gridCols, 4)}, minmax(0, 1fr))`,
-                    gridAutoRows: isMobile ? 'auto' : 'minmax(220px, auto)',
+                    gridAutoRows: 'minmax(220px, auto)',
                   }}
                 >
                   {pageData.orders.map((order) => (
@@ -696,11 +723,10 @@ export default function TVDashboard() {
                       order={order}
                       isWide={false}
                       isDense={false}
-                      isMobile={isMobile}
                       screenTier={screenTier}
                       viewMode="desktop"
                       onClick={() => setSelectedOrder(order)}
-                      onContextMenu={isMobile ? undefined : (e) => handleCardContextMenu(e, order)}
+                      onContextMenu={(e) => handleCardContextMenu(e, order)}
                     />
                   ))}
                 </div>
@@ -737,7 +763,7 @@ export default function TVDashboard() {
         currentPageIndex={safePageIndex}
         onPageChange={setCurrentPageIndex}
         toast={toast}
-        holiday={isMobile ? null : holiday}
+        holiday={holiday}
       />
       {holidayIntro.show && holiday && (
         <HolidayIntro holiday={holiday} date={holidayNow} onDone={holidayIntro.dismiss} />
