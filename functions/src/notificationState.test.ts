@@ -22,14 +22,15 @@ const initialState = (): NotificationState => ({
 });
 
 test('escrituras concurrentes del lunes conservan el estado de deduplicación', () => {
+  const recent = Date.now(); // relativo: el historial se poda a los 90 días
   const thresholdSnapshot = initialState();
-  thresholdSnapshot.sentAlerts['42_14d'] = 1_788_518_400_000;
+  thresholdSnapshot.sentAlerts['42_14d'] = recent;
 
   const eventSnapshot = initialState();
   eventSnapshot.knownOrderIds = [10, 42];
   eventSnapshot.deliveredOrderIds = [77];
   eventSnapshot.deliveryTimestamps['77'] = {
-    detectedAt: 1_788_518_400_000,
+    detectedAt: recent,
     ageAtDelivery: 18,
   };
 
@@ -50,7 +51,7 @@ test('escrituras concurrentes del lunes conservan el estado de deduplicación', 
     'weeklyBaselineOverdue',
   ]));
 
-  assert.equal(stored.sentAlerts['42_14d'], 1_788_518_400_000);
+  assert.equal(stored.sentAlerts['42_14d'], recent);
   assert.deepEqual(stored.knownOrderIds, [10, 42]);
   assert.deepEqual(stored.deliveredOrderIds, [77]);
   assert.deepEqual(stored.weeklyBaselineOverdue, { '2026-36': 3 });

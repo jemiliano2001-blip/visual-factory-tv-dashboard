@@ -33,6 +33,8 @@ export interface InvoiceRequest {
   requestedAt: string;
   doneBy?: RequestActor;
   doneAt?: string;
+  /** Solo factura cerrada sin facturar: nombre de la remisión que Odoo hizo en su lugar. */
+  resolvedWithDelivery?: string;
 }
 export interface IdempotencyRecord {
   at: string;
@@ -283,6 +285,7 @@ function parseRequest(raw: unknown): InvoiceRequest | null {
     if (!doneBy || typeof raw.doneAt !== 'string') return null;
     out.doneBy = doneBy;
     out.doneAt = raw.doneAt;
+    if (typeof raw.resolvedWithDelivery === 'string' && raw.resolvedWithDelivery) out.resolvedWithDelivery = raw.resolvedWithDelivery;
   }
   return out;
 }
@@ -591,6 +594,8 @@ export interface OdooOrderSnapshot {
   requisitor?: string | null;
   note?: string | null;
   lines: Array<{ id: number; delivered: number; invoiced: number }>;
+  /** Remisiones de salida; `date_done` viene de Odoo en UTC ("YYYY-MM-DD HH:MM:SS"). */
+  deliveries?: Array<{ name: string; state: string; date_done: string | null }>;
 }
 export interface OdooOrderMetaSnapshot {
   id: number;
@@ -608,6 +613,8 @@ export const ODOO_AUTO_ACTOR: RequestActor = { uid: 'odoo-auto', email: null, na
  * Marca "hecha" lo que Odoo ya cumplió: remisión = entregado desde que se pidió; factura parcial =
  * facturado desde que se pidió; factura completa = orden `invoiced`. Varias solicitudes de la misma
  * partida se reparten por orden de llegada (cursor): una entrega no completa dos solicitudes.
+ * Factura de la orden completa sin facturar pero con una remisión hecha después de pedirla = hecha
+ * con `resolvedWithDelivery` (se remisionó en vez de facturar).
  * Sin foto de cantidades, con la orden cancelada o ausente, la solicitud queda como está.
  */
 export function reconcileWithOdoo(
@@ -619,12 +626,22 @@ export function reconcileWithOdoo(
   const cursors = new Map<string, number>();
   const progress: RequestsProgress = {};
   const doneIds = new Set<string>();
+  const remitted = new Map<string, string>();
   // El estado guarda la más reciente primero: al revés = orden de llegada.
   for (let i = state.requests.length - 1; i >= 0; i--) {
     const r = state.requests[i];
     if (r.status !== 'pendiente') continue;
     const order = byId.get(r.orderId);
     if (!order || order.state === 'cancel') continue;
+    if (r.type === 'factura' && (!r.lines || r.partial === false) && order.invoice_status !== 'invoiced') {
+      const delivery = order.deliveries?.find(d => d.state === 'done' && d.date_done
+        && Date.parse(`${d.date_done.replace(' ', 'T')}Z`) >= Date.parse(r.requestedAt));
+      if (delivery) {
+        doneIds.add(r.id);
+        remitted.set(r.id, delivery.name);
+        continue;
+      }
+    }
     if (!r.lines) {
       if (r.type === 'factura' && order.invoice_status === 'invoiced') doneIds.add(r.id);
       continue;
@@ -647,7 +664,7 @@ export function reconcileWithOdoo(
     else if (lines.length > 0) progress[r.id] = lines;
   }
   if (doneIds.size === 0) return { state, progress };
-  const requests = state.requests.map(r => (doneIds.has(r.id) ? { ...r, status: 'hecha' as const, doneBy: ODOO_AUTO_ACTOR, doneAt: now } : r));
+  const requests = state.requests.map(r => (doneIds.has(r.id) ? { ...r, status: 'hecha' as const, doneBy: ODOO_AUTO_ACTOR, doneAt: now, ...(remitted.has(r.id) ? { resolvedWithDelivery: remitted.get(r.id) } : {}) } : r));
   return { state: trim({ requests, updatedAt: now }), progress };
 }
 

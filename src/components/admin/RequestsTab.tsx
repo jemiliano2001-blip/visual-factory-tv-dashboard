@@ -160,6 +160,11 @@ function RequestCard({ request, meta, action, progress, now }: {
       </div>
       {isFactura && !request.lines?.length && <p className="text-sm text-foreground">Factura de la orden completa</p>}
       <RequestLines request={request} progress={progress} />
+      {request.resolvedWithDelivery && (
+        <p className="text-sm font-medium text-warning">
+          Se hizo remisión <span className="font-mono-data">{request.resolvedWithDelivery}</span> en vez de factura
+        </p>
+      )}
       {request.note && (
         <p className="rounded-lg bg-muted/40 px-3 py-2 text-sm text-foreground">
           <span className="font-medium text-muted-foreground">Nota:</span> {request.note}

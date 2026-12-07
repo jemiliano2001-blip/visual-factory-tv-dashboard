@@ -4,6 +4,7 @@ import {
   backfillRequestMeta,
   loadOrderSnapshots,
   missingMetaOrderIds,
+  normalizeInvoiceRequests,
   ODOO_AUTO_ACTOR,
   reconcileWithOdoo,
   type InvoiceRequest,
@@ -175,4 +176,36 @@ test('missingMetaOrderIds y backfillRequestMeta rellenan hechas legadas y pendie
   // Segunda pasada: idempotente, no pide órdenes ni cambia referencia de estado.
   assert.deepEqual(missingMetaOrderIds(updated, new Set([10])), []);
   assert.equal(backfillRequestMeta(updated, snapshots, checked, 'despues'), updated);
+});
+
+const factura = req({ id: 'f', type: 'factura' });
+const picking = (date_done: string | null, st = 'done') => ({ name: 'WH/OUT/00042', state: st, date_done });
+
+test('factura pedida y resuelta con remisión posterior se marca hecha con la remisión', () => {
+  const out = reconcileWithOdoo(state(factura), [order([{ id: 1 }], { deliveries: [picking('2026-11-02 15:00:00')] })], NOW);
+  assert.equal(out.state.requests[0].status, 'hecha');
+  assert.equal(out.state.requests[0].resolvedWithDelivery, 'WH/OUT/00042');
+  assert.deepEqual(normalizeInvoiceRequests(out.state).requests[0].resolvedWithDelivery, 'WH/OUT/00042');
+});
+
+test('remisión anterior a la solicitud o sin validar no cierra la factura', () => {
+  for (const d of [picking('2026-10-31 23:00:00'), picking('2026-11-02 15:00:00', 'assigned'), picking(null)]) {
+    const s = state(factura);
+    assert.equal(reconcileWithOdoo(s, [order([{ id: 1 }], { deliveries: [d] })], NOW).state, s);
+  }
+});
+
+test('si Odoo ya facturó, gana la factura aunque haya remisión', () => {
+  const out = reconcileWithOdoo(state(factura), [order([{ id: 1 }], { invoice_status: 'invoiced', deliveries: [picking('2026-11-02 15:00:00')] })], NOW);
+  assert.equal(out.state.requests[0].status, 'hecha');
+  assert.equal(out.state.requests[0].resolvedWithDelivery, undefined);
+});
+
+test('factura parcial no se cierra con remisión; la completa con partidas sí', () => {
+  const lines = [{ lineId: 1, name: 'A', qty: 3, unit: null, invoicedAtRequest: 0 }];
+  const orders = [order([{ id: 1, delivered: 3 }], { deliveries: [picking('2026-11-02 15:00:00')] })];
+  const parcial = state(req({ id: 'p', type: 'factura', lines, partial: true }));
+  assert.equal(reconcileWithOdoo(parcial, orders, NOW).state, parcial);
+  const completa = reconcileWithOdoo(state(req({ id: 'c', type: 'factura', lines, partial: false })), orders, NOW);
+  assert.equal(completa.state.requests[0].resolvedWithDelivery, 'WH/OUT/00042');
 });
