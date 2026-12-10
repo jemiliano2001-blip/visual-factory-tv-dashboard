@@ -8,6 +8,7 @@ import Layout from './components/Layout';
 import ProtectedRoute from './components/ProtectedRoute';
 import TVDashboard from './pages/TVDashboard';
 import ErrorBoundary from './components/ErrorBoundary';
+import PresenciaHubTracker from './components/PresenciaHubTracker';
 import { TooltipProvider } from './components/ui/tooltip';
 
 const AdminPanel = lazy(() => import('./pages/AdminPanel'));
@@ -95,6 +96,7 @@ export default function App() {
         <MotionConfig reducedMotion="user">
           <BrowserRouter>
             <RouteTitleSync />
+            <PresenciaHubTracker />
             <Suspense fallback={<RouteLoadingFallback />}>
               <Routes>
                 <Route path="/login" element={

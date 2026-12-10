@@ -3,6 +3,7 @@ import { Outlet, Link, useLocation, useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { auth } from '../firebase';
 import { onAuthStateChanged, signOut } from 'firebase/auth';
+import { escribirPresenciaDashboard } from '../services/presenciaHub';
 import { LayoutDashboard, BarChart3, LogOut, Tv, Sun, Moon } from 'lucide-react';
 import { setAdminTheme, useAdminTheme } from '../hooks/useAdminTheme';
 import { useUserSettings } from '../hooks/useUserSettings';
@@ -49,6 +50,13 @@ export default function AppShellChrome() {
 
   const handleLogout = async () => {
     try {
+      const actual = auth.currentUser;
+      if (actual?.uid && actual.email) {
+        await Promise.race([
+          escribirPresenciaDashboard(actual.uid, actual.email, location.pathname, 'desconectado'),
+          new Promise<void>((resolve) => setTimeout(resolve, 600)),
+        ]).catch(() => undefined);
+      }
       await signOut(auth);
     } catch {
       // Si falla revocar en red, redirigir al login igualmente para proteger la vista.
